@@ -38,71 +38,46 @@ struct EmptyFrequencyStore: FrequencyStore {
 
 /// Production store (v1.3 §1.1.1): lazily loads `frequency_<lang>.txt` from the
 /// app bundle (one word per line, descending frequency) and answers lookups
-/// with a binary search over the alphabetically sorted word array; the stored
-/// frequency rank travels alongside each entry.
+/// in O(1) via an in-memory dictionary mapping lowercased word → 1-based rank.
 final class BundleFrequencyStore: FrequencyStore {
-    private struct LanguageTable {
-        let sortedWords: [String]
-        let rankByIndex: [Int]
-    }
-
     private static let lock = NSLock()
-    private static var tables: [String: LanguageTable] = [:]
+    private static var tables: [String: [String: Int]] = [:]
 
     /// 1-based frequency rank; nil when the word is unknown.
     func rank(of word: String, language: String) -> Int? {
         guard let table = Self.table(for: language) else { return nil }
         let lower = word.lowercased()
-        if let rank = Self.binarySearchRank(of: lower, in: table) {
+        if let rank = table[lower] {
             return rank
         }
         if language == "ru" {
             if lower.contains("е") {
                 let yo = lower.replacingOccurrences(of: "е", with: "ё")
-                if let rank = Self.binarySearchRank(of: yo, in: table) {
-                    return rank
-                }
+                if let rank = table[yo] { return rank }
             }
             if lower.contains("ё") {
                 let ye = lower.replacingOccurrences(of: "ё", with: "е")
-                if let rank = Self.binarySearchRank(of: ye, in: table) {
-                    return rank
-                }
+                if let rank = table[ye] { return rank }
             }
         }
         return nil
     }
 
-    private static func table(for language: String) -> LanguageTable? {
+    private static func table(for language: String) -> [String: Int]? {
         lock.lock()
         defer { lock.unlock() }
         if let cached = tables[language] { return cached }
         guard let url = Bundle.main.url(forResource: "frequency_\(language)", withExtension: "txt"),
               let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        var paired: [(word: String, rank: Int)] = []
-        var seen = Set<String>()
+        var map: [String: Int] = [:]
+        map.reserveCapacity(60_000)
         for (i, rawLine) in raw.split(separator: "\n").enumerated() {
             let word = rawLine.trimmingCharacters(in: .whitespaces).lowercased()
-            guard !word.isEmpty, !seen.contains(word) else { continue }
-            seen.insert(word)
-            paired.append((word, i + 1))
+            guard !word.isEmpty, map[word] == nil else { continue }
+            map[word] = i + 1
         }
-        paired.sort { $0.word < $1.word }
-        let table = LanguageTable(sortedWords: paired.map { $0.word }, rankByIndex: paired.map { $0.rank })
-        tables[language] = table
-        return table
-    }
-
-    private static func binarySearchRank(of word: String, in table: LanguageTable) -> Int? {
-        var low = 0
-        var high = table.sortedWords.count - 1
-        while low <= high {
-            let mid = (low + high) / 2
-            let midWord = table.sortedWords[mid]
-            if midWord == word { return table.rankByIndex[mid] }
-            if midWord < word { low = mid + 1 } else { high = mid - 1 }
-        }
-        return nil
+        tables[language] = map
+        return map
     }
 }
 
@@ -112,8 +87,7 @@ final class BundleFrequencyStore: FrequencyStore {
 /// generation-time normalization of the Russian grid.
 final class BigramLanguageModel {
     private let side: Int
-    private let counts: [UInt32]
-    private let rowTotals: [Double]
+    private let pairScores: [Double]
     private let indexByChar: [Character: Int]
 
     init?(resourceBase: String, alphabet: String) {
@@ -132,46 +106,49 @@ final class BigramLanguageModel {
             counts.append(UInt32(lo | (hi << 8)))
             offset = data.index(offset, offsetBy: 2)
         }
-        self.counts = counts
-        self.rowTotals = (0..<side).map { row in
+        let rowTotals = (0..<side).map { row in
             Double(counts[row * side..<(row + 1) * side].reduce(0, +))
         }
+        var scores = [Double](repeating: 0.0, count: side * side)
+        for row in 0..<side {
+            let denom = rowTotals[row] + Double(side)
+            for col in 0..<side {
+                let idx = row * side + col
+                scores[idx] = log((Double(counts[idx]) + 1.0) / denom)
+            }
+        }
+        self.pairScores = scores
+
         var index: [Character: Int] = [:]
-        for (i, ch) in alphabet.enumerated() { index[ch] = i }
+        for (i, ch) in alphabet.enumerated() {
+            index[ch] = i
+            if let upper = String(ch).uppercased().first {
+                index[upper] = i
+            }
+        }
+        if let yeIndex = index["е"] {
+            index["ё"] = yeIndex
+            index["Ё"] = yeIndex
+        }
         self.indexByChar = index
     }
 
-    private func identifiers(of word: String) -> [Int] {
-        var normalized = ""
-        for ch in word.lowercased() {
-            normalized.append(ch == "ё" ? "е" : ch)
-        }
-        return normalized.compactMap { indexByChar[$0] }
-    }
-
-    private func pairScore(_ a: Int, _ b: Int) -> Double {
-        log((Double(counts[a * side + b]) + 1) / (rowTotals[a] + Double(side)))
-    }
-
-    /// Total log-probability of the word's bigrams; nil when fewer than two
+    /// Per-bigram average log-probability of the word; nil when fewer than two
     /// in-alphabet characters are available.
-    func sumScore(of word: String) -> Double? {
-        let ids = identifiers(of: word)
-        return sumScore(ids: ids)
-    }
-
-    private func sumScore(ids: [Int]) -> Double? {
-        guard ids.count >= 2 else { return nil }
-        var sum = 0.0
-        for (a, b) in zip(ids, ids.dropFirst()) { sum += pairScore(a, b) }
-        return sum
-    }
-
-    /// Per-bigram average of `sumScore`; comparable across word lengths.
     func averageScore(of word: String) -> Double? {
-        let ids = identifiers(of: word)
-        guard let sum = sumScore(ids: ids) else { return nil }
-        return sum / Double(ids.count - 1)
+        var prev: Int?
+        var sum = 0.0
+        var pairs = 0
+        for ch in word {
+            guard let cur = indexByChar[ch] else { continue }
+            if let p = prev {
+                sum += pairScores[p * side + cur]
+                pairs += 1
+            }
+            prev = cur
+        }
+        guard pairs > 0 else { return nil }
+        return sum / Double(pairs)
     }
 }
 
@@ -260,6 +237,9 @@ final class SmartScorer {
     /// True when `candidate` introduces an unmatched bracket (`[]`, `{}`, `()`)
     /// that was not present as non-letter punctuation in `original`.
     private static func hasNewlyIntroducedUnbalancedBracket(candidate: String, original: String) -> Bool {
+        guard candidate.contains(where: { $0 == "[" || $0 == "]" || $0 == "{" || $0 == "}" || $0 == "(" || $0 == ")" }) else {
+            return false
+        }
         let pairs: [(Character, Character)] = [("[", "]"), ("{", "}"), ("(", ")")]
         for (open, close) in pairs {
             let candOpen = candidate.filter { $0 == open }.count
@@ -607,10 +587,10 @@ final class SmartScorer {
     /// (they carry no vote in the two-script model).
     static func script(of character: Character) -> Script? {
         for scalar in character.unicodeScalars {
-            if scalar.value >= 0x0400 && scalar.value <= 0x04FF { return .cyrillic }
+            let v = scalar.value
+            if v >= 0x0400 && v <= 0x04FF { return .cyrillic }
+            if (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) { return .latin }
         }
-        let lower = character.lowercased()
-        if lower >= "a" && lower <= "z" { return .latin }
         return nil
     }
 
@@ -618,13 +598,21 @@ final class SmartScorer {
     /// («CustomЕП») or text without recognizable letters — such tokens are
     /// never trusted for either language.
     static func scriptOf(_ text: String) -> Script? {
-        var seen: Set<Script> = []
-        for ch in text where ch.isLetter {
-            guard let s = script(of: ch) else { continue }
-            seen.insert(s)
-            if seen.count > 1 { return nil }
+        var hasLatin = false
+        var hasCyrillic = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x0400 && v <= 0x04FF {
+                if hasLatin { return nil }
+                hasCyrillic = true
+            } else if (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A) {
+                if hasCyrillic { return nil }
+                hasLatin = true
+            }
         }
-        return seen.first
+        if hasLatin { return .latin }
+        if hasCyrillic { return .cyrillic }
+        return nil
     }
 
     static func script(forLanguage code: String) -> Script? {
@@ -650,21 +638,32 @@ final class SmartScorer {
 
     func convert(
         _ text: String,
-        aToB: [Character: Character],
-        bToA: [Character: Character],
+        aToB initialAToB: [Character: Character],
+        bToA initialBToA: [Character: Character],
         languageA: String,
         languageB: String,
         source: ConversionSource,
         tieBreakerAToB: () -> Bool
     ) -> ConversionResult {
-        var aToB = aToB
-        var bToA = bToA
-        // Explicit «ё» pair: the tilde key maps to ё/Ё in RU layouts, but some
-        // input sources do not expose it through UCKeyTranslate.
-        if aToB["`"] == nil { aToB["`"] = "ё" }
-        if aToB["~"] == nil { aToB["~"] = "Ё" }
-        if bToA["ё"] == nil { bToA["ё"] = "`" }
-        if bToA["Ё"] == nil { bToA["Ё"] = "~" }
+        // Explicit «ё» pair: only copy dictionaries if missing.
+        let aToB: [Character: Character]
+        if initialAToB["`"] != nil && initialAToB["~"] != nil {
+            aToB = initialAToB
+        } else {
+            var copy = initialAToB
+            if copy["`"] == nil { copy["`"] = "ё" }
+            if copy["~"] == nil { copy["~"] = "Ё" }
+            aToB = copy
+        }
+        let bToA: [Character: Character]
+        if initialBToA["ё"] != nil && initialBToA["Ё"] != nil {
+            bToA = initialBToA
+        } else {
+            var copy = initialBToA
+            if copy["ё"] == nil { copy["ё"] = "`" }
+            if copy["Ё"] == nil { copy["Ё"] = "~" }
+            bToA = copy
+        }
 
         let segments = splitPreservingWhitespace(text)
 
@@ -735,8 +734,8 @@ final class SmartScorer {
                 continue
             }
 
-            let aCount = letters.filter { aToB.keys.contains($0) }.count
-            let bCount = letters.filter { bToA.keys.contains($0) }.count
+            let aCount = letters.filter { aToB[$0] != nil }.count
+            let bCount = letters.filter { bToA[$0] != nil }.count
 
             // Treat the dominant script as the original form.
             let originalIsA = aCount >= bCount
@@ -745,9 +744,8 @@ final class SmartScorer {
             let map = originalIsA ? aToB : bToA
             var candidate = String(segment.map { map[$0] ?? $0 })
             // Class E (§1.6): preserve uppercase and titlecase shapes.
-            let sourceLetters = segment.filter { $0.isLetter }
-            let hasLetters = !sourceLetters.isEmpty
-            let isAllUpper = hasLetters && sourceLetters.allSatisfy { $0.isUppercase }
+            let hasLetters = !letters.isEmpty
+            let isAllUpper = hasLetters && letters.allSatisfy { $0.isUppercase }
             if isAllUpper {
                 candidate = candidate.uppercased()
             } else if segment.first?.isUppercase == true && segment.dropFirst().allSatisfy({ !$0.isLetter || $0.isLowercase }) {
