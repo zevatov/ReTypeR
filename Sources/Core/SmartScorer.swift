@@ -157,6 +157,10 @@ final class BigramLanguageModel {
     /// in-alphabet characters are available.
     func sumScore(of word: String) -> Double? {
         let ids = identifiers(of: word)
+        return sumScore(ids: ids)
+    }
+
+    private func sumScore(ids: [Int]) -> Double? {
         guard ids.count >= 2 else { return nil }
         var sum = 0.0
         for (a, b) in zip(ids, ids.dropFirst()) { sum += pairScore(a, b) }
@@ -166,8 +170,8 @@ final class BigramLanguageModel {
     /// Per-bigram average of `sumScore`; comparable across word lengths.
     func averageScore(of word: String) -> Double? {
         let ids = identifiers(of: word)
-        guard ids.count >= 2 else { return nil }
-        return sumScore(of: word)! / Double(ids.count - 1)
+        guard let sum = sumScore(ids: ids) else { return nil }
+        return sum / Double(ids.count - 1)
     }
 }
 
@@ -248,32 +252,58 @@ final class SmartScorer {
     /// A-02/FUN-5: returns the ACCEPTED OUTPUT (the candidate, or the two
     /// known words a fused conversion must be emitted as) or nil when the
     /// tie-breaker rejects. No hidden mutable state crosses this boundary.
+    /// Cyrillic letters located on US ASCII punctuation keys; used by
+    /// `voteCandidatePlausible` so only genuine punctuation-pair artifacts
+    /// (like «проверимж» → «ghjdthbv;») bypass the plausibility guard.
+    private static let punctuationPairCyrillicChars: Set<Character> = ["х", "ъ", "ж", "э", "б", "ю", "ё"]
+
+    /// True when `candidate` introduces an unmatched bracket (`[]`, `{}`, `()`)
+    /// that was not present as non-letter punctuation in `original`.
+    private static func hasNewlyIntroducedUnbalancedBracket(candidate: String, original: String) -> Bool {
+        let pairs: [(Character, Character)] = [("[", "]"), ("{", "}"), ("(", ")")]
+        for (open, close) in pairs {
+            let candOpen = candidate.filter { $0 == open }.count
+            let candClose = candidate.filter { $0 == close }.count
+            guard candOpen != candClose else { continue }
+            let origHadBracket = original.contains(open) || original.contains(close)
+            if !origHadBracket { return true }
+        }
+        return false
+    }
+
     private func bigramTieBreakAccepts(candidate: String, original: String, language: String) -> String? {
         // Mixed-script tokens never convert: their candidate is garbage in
         // either direction (§1.5).
         guard Self.scriptOf(candidate) != nil else { return nil }
         guard letterRunCount(of: candidate) == 1 else { return nil }
-        guard candidate.filter({ $0.isLetter }).count >= 6 else { return nil }
+        let candLetterCount = candidate.filter { $0.isLetter }.count
+        guard candLetterCount >= 5 else { return nil }
         guard let originalLanguage = Self.oppositeLanguage(of: language),
               let candidateAvg = bigramScore(word: candidate, language: language),
               let originalAvg = bigramScore(word: original, language: originalLanguage) else { return nil }
-        guard candidateAvg >= -3.5 else { return nil }
-        // 1.5 nat separates the data cleanly: correct candidates score
-        // ≥ +1.86 («безлимитные»), wrong-direction ones ≤ −6.95.
-        guard candidateAvg - originalAvg > 1.5 else { return nil }
+
+        let diff = candidateAvg - originalAvg
+        let acceptsStandard = candLetterCount >= 6 && candidateAvg >= -3.5 && diff > 1.5
+        let acceptsFiveLetterStrong = candLetterCount == 5 && candidateAvg >= -2.9 && diff > 2.2
+        let acceptsLongCompound = candLetterCount >= 7 && candidateAvg >= -3.2 && originalAvg < -3.6 && diff >= 1.0
+        guard acceptsStandard || acceptsFiveLetterStrong || acceptsLongCompound else { return nil }
 
         // Class F extension: when the wholesale conversion fused two known
-        /// words (layout punctuation like «.»→«ю» swallows separators),
-        /// emit them SEPARATED instead of one glued blob.
+        // words (layout punctuation like «.»→«ю» swallows separators),
+        // emit them SEPARATED instead of one glued blob.
         if let separated = splitIntoTwoKnownWords(candidate, language: language) {
             return separated
         }
 
-        let lower = candidate.lowercased()
-        let trimmedTail = String(lower.dropLast())
-        let trimmedHead = String(lower.dropFirst())
-        if trimmedTail.count >= 4 && frequencyStore.rank(of: trimmedTail, language: language) != nil { return nil }
-        if trimmedHead.count >= 4 && frequencyStore.rank(of: trimmedHead, language: language) != nil { return nil }
+        if language == "ru" {
+            let lower = candidate.lowercased()
+            let trimmedTail = String(lower.dropLast())
+            let trimmedHead = String(lower.dropFirst())
+            let lastIsPunctPair = lower.last.map { Self.punctuationPairCyrillicChars.contains($0) } ?? false
+            let firstIsPunctPair = lower.first.map { Self.punctuationPairCyrillicChars.contains($0) } ?? false
+            if lastIsPunctPair && trimmedTail.count >= 4 && frequencyStore.rank(of: trimmedTail, language: language) != nil { return nil }
+            if firstIsPunctPair && trimmedHead.count >= 4 && frequencyStore.rank(of: trimmedHead, language: language) != nil { return nil }
+        }
         return candidate
     }
 
@@ -318,28 +348,44 @@ final class SmartScorer {
         candidate: String,
         original: String,
         candidateLanguage: String,
-        originalLanguage: String
+        originalLanguage: String,
+        hasConvertedNeighborEvidence: Bool
     ) -> Bool {
-        guard candidate.filter({ $0.isLetter }).count >= 3 else { return false }
+        let candLetterCount = candidate.filter { $0.isLetter }.count
+        let origLetterCount = original.filter { $0.isLetter }.count
+        let allowsTwoLetterPunctuationCandidate =
+            hasConvertedNeighborEvidence &&
+            candLetterCount == 2 &&
+            origLetterCount == 1 &&
+            frequencyStore.rank(of: candidate.lowercased(), language: candidateLanguage) != nil
+        guard candLetterCount >= 3 || allowsTwoLetterPunctuationCandidate else { return false }
 
         // Plausible originals resist conversion into worse candidates. Only
         // SINGLE-RUN originals qualify, and only when the original does NOT
-        // carry a punctuation-pair artifact: when trimming one edge letter
-        // reveals a frequent word («проверимж» → «проверим»), the trailing
-        // letter is exactly the artifact the vote exists to undo, so the
-        // conversion proceeds.
+        // carry a genuine punctuation-pair edge artifact (one of the 7 Cyrillic
+        // letters mapped from ASCII punctuation, e.g. «проверимж» → «проверим»).
         if letterRunCount(of: original) == 1,
            let origAvg = bigramScore(word: original, language: originalLanguage),
            origAvg >= -3.5,
-           let candAvg = bigramScore(word: candidate, language: candidateLanguage),
-           candAvg < origAvg {
+           let candAvg = bigramScore(word: candidate, language: candidateLanguage) {
             let lowerOriginal = original.lowercased()
             let tailTrim = String(lowerOriginal.dropLast())
             let headTrim = String(lowerOriginal.dropFirst())
-            let hasEdgeArtifact =
-                (tailTrim.count >= 4 && frequencyStore.rank(of: tailTrim, language: originalLanguage) != nil) ||
-                (headTrim.count >= 4 && frequencyStore.rank(of: headTrim, language: originalLanguage) != nil)
-            if !hasEdgeArtifact { return false }
+            let lastIsPunctPair = lowerOriginal.last.map { Self.punctuationPairCyrillicChars.contains($0) } ?? false
+            let firstIsPunctPair = lowerOriginal.first.map { Self.punctuationPairCyrillicChars.contains($0) } ?? false
+            let hasEdgeArtifact = originalLanguage == "ru" && (
+                (lastIsPunctPair && tailTrim.count >= 4 && frequencyStore.rank(of: tailTrim, language: originalLanguage) != nil) ||
+                (firstIsPunctPair && headTrim.count >= 4 && frequencyStore.rank(of: headTrim, language: originalLanguage) != nil)
+            )
+            if !hasEdgeArtifact {
+                if hasConvertedNeighborEvidence {
+                    // Neighbors actually converted in this direction: allow slight
+                    // bigram ties (e.g. «xtryb» vs «чекни»), reject garbage.
+                    if candAvg < -3.5 || candAvg < origAvg - 1.5 { return false }
+                } else if candAvg < origAvg {
+                    return false
+                }
+            }
         }
 
         // Multi-run originals: if candidate is ALSO multi-run, every candidate run must be a real word.
@@ -464,6 +510,17 @@ final class SmartScorer {
         "затем", "оттуда", "отсюда", "отныне", "навсегда", "надеюсь",
         "пожалуй", "стало", "проблема", "проблемы", "алгоритм", "алгоритма",
         "ассетов", "ассеты", "ассет"
+    ]
+
+    /// Bound prefixes that must never be split off from a compound word by `splitCandidate`
+    /// (prevents «анти гравити» from «антигравити» or «пере выпустить» from «перевыпустить»).
+    private let protectedSplitPrefixes: Set<String> = [
+        "анти", "пере", "недо", "полу", "супер", "гипер", "мега", "микро",
+        "макро", "мульти", "ультра", "псевдо", "квази", "моно", "сверх",
+        "контр", "транс", "интер", "экстра", "дез", "суб", "прото", "нейро",
+        "крипто", "кибер",
+        "anti", "hyper", "inter", "macro", "mega", "micro", "multi", "nano",
+        "neuro", "pseudo", "semi", "sub", "super", "trans", "ultra"
     ]
 
     /// Punctuation that may legitimately surround a word. Characters outside
@@ -623,6 +680,7 @@ final class SmartScorer {
             var isMixedScript = false
             var isSingleLetterCandidate = false
             var isAmbiguousToken = false
+            var requiresConvertedEvidence = false
         }
 
         let nonWhitespaceCount = segments.filter { $0.first?.isWhitespace != true }.count
@@ -713,21 +771,31 @@ final class SmartScorer {
                 // Only allow collision override when converting EN -> RU.
                 // A valid RU function word / top RU word NEVER collides to EN.
                 let isCollision: Bool
+                var needsConvertedEvidence = false
                 if originalLang == "ru" {
                     isCollision = false
                 } else {
                     let candIsStrong = (candidateTrust == .strongValid || candIsTopRU)
-                    let origIsRare = (origRank == nil || origRank! > 1_000 || !enFunctionWords.contains(origLower))
-                    isCollision = candIsStrong && origIsRare && (
-                        (candIsTopRU && (!enFunctionWords.contains(origLower) || origRank == nil || origRank! > 500)) ||
-                        (origRank == nil && candRank != nil) ||
-                        (origRank != nil && origRank! > 5_000) ||
-                        (origRank != nil && candRank != nil && origRank! > candRank! * 5 && origRank! > 1_000)
-                    )
+                    let isOfToSha = (origLower == "of" && candLower == "ща" && candIsStrong)
+                    if isOfToSha {
+                        // Never convert lone "of" or "of" in normal English/bilingual prose;
+                        // only resolve to "ща" inside a multi-word phrase with active EN→RU
+                        // mistyping and no kept English context.
+                        isCollision = nonWhitespaceCount > 1
+                        needsConvertedEvidence = true
+                    } else {
+                        let origIsRare = (origRank == nil || origRank! > 1_000 || !enFunctionWords.contains(origLower))
+                        isCollision = candIsStrong && origIsRare && (
+                            (candIsTopRU && (!enFunctionWords.contains(origLower) || origRank == nil || origRank! > 500)) ||
+                            (origRank == nil && candRank != nil) ||
+                            (origRank != nil && origRank! > 5_000) ||
+                            (origRank != nil && candRank != nil && origRank! > candRank! * 5 && origRank! > 1_000)
+                        )
+                    }
                 }
 
                 if isCollision {
-                    if nonWhitespaceCount == 1 {
+                    if nonWhitespaceCount == 1 && !needsConvertedEvidence {
                         // User explicitly converted a single word -> candidate with superior frequency wins!
                         items.append(Pending(output: candidate, original: segment, wasConverted: true))
                         addEvidence(toA: originalIsA, weight: 3.0, kept: false)
@@ -741,7 +809,8 @@ final class SmartScorer {
                             aLetters: aCount,
                             bLetters: bCount,
                             runCount: runs,
-                            isAmbiguousToken: true
+                            isAmbiguousToken: true,
+                            requiresConvertedEvidence: needsConvertedEvidence
                         ))
                         continue
                     }
@@ -757,11 +826,26 @@ final class SmartScorer {
 
             switch (originalTrust, candidateTrust) {
             case (_, .strongValid) where originalTrust != .strongValid:
-                // A-01/FUN-1: single letters are inherently ambiguous — «b»
-                // can be an intentional EN letter or a mistyped RU «и». Defer
-                // the decision until the whole-text context evidence is in
-                // (resolved after the loop); without context they stay as is.
-                if letters.count == 1 {
+                let candidateLetterCount = candidate.filter { $0.isLetter }.count
+                let unbalancedBracketArtifact =
+                    Self.hasNewlyIntroducedUnbalancedBracket(candidate: candidate, original: segment) &&
+                    candidateLetterCount <= 2
+                if unbalancedBracketArtifact {
+                    items.append(Pending(
+                        output: segment,
+                        original: segment,
+                        isUndecided: true,
+                        candidate: candidate,
+                        aLetters: aCount,
+                        bLetters: bCount,
+                        runCount: runs,
+                        isMixedScript: mixedScript
+                    ))
+                } else if letters.count <= 1 || candidateLetterCount <= 1 {
+                    // A-01/FUN-1: single letters are inherently ambiguous — «b»
+                    // can be an intentional EN letter or a mistyped RU «и». Defer
+                    // the decision until the whole-text context evidence is in
+                    // (resolved after the loop); without context they stay as is.
                     items.append(Pending(
                         output: segment,
                         original: segment,
@@ -834,6 +918,18 @@ final class SmartScorer {
         // Deferred ambiguous short-word decisions (e.g. "tot yt dct gjyznyj" vs "a tot was playing").
         for i in items.indices where items[i].isAmbiguousToken {
             let tokenIsA = items[i].aLetters >= items[i].bLetters
+            if items[i].requiresConvertedEvidence {
+                let convertedToCand = tokenIsA ? convertedAToB : convertedBToA
+                let ownKept = tokenIsA ? keptA : keptB
+                if convertedToCand > 0 && ownKept == 0 {
+                    items[i].output = items[i].candidate
+                    items[i].wasConverted = true
+                    addEvidence(toA: tokenIsA, weight: 3.0, kept: false)
+                } else {
+                    addEvidence(toA: tokenIsA, weight: 3.0, kept: true)
+                }
+                continue
+            }
             let candidateSideRight = tokenIsA ? keptB + convertedAToB : keptA + convertedBToA
             let ownSideRight = tokenIsA ? keptA + convertedBToA : keptB + convertedAToB
             if candidateSideRight > ownSideRight {
@@ -871,7 +967,8 @@ final class SmartScorer {
         let volumeOK = undecidedTotal >= letterThreshold
             || contextBias >= 3.0
             || (aScore > 0 && bScore > 0)
-        let ratioOK = undecidedMax >= undecidedMin * 2
+        let strongConvertedContext = (convertedAToB >= 6.0 && convertedBToA == 0) || (convertedBToA >= 6.0 && convertedAToB == 0)
+        let ratioOK = undecidedMax >= undecidedMin * 2 || contextBias >= 6.0 || strongConvertedContext
 
         var appliedDirection: Direction?
         if mayVote && volumeOK && ratioOK {
@@ -908,11 +1005,13 @@ final class SmartScorer {
                     // must clear the language's bigram floor.
                     let candidateLanguage = tokenIsA ? languageB : languageA
                     let originalLanguage = tokenIsA ? languageA : languageB
+                    let hasConvertedNeighborEvidence = convertAToB ? (convertedAToB > 0) : (convertedBToA > 0)
                     guard voteCandidatePlausible(
                         candidate: items[i].candidate,
                         original: items[i].original,
                         candidateLanguage: candidateLanguage,
-                        originalLanguage: originalLanguage
+                        originalLanguage: originalLanguage,
+                        hasConvertedNeighborEvidence: hasConvertedNeighborEvidence
                     ) else { continue }
                     items[i].output = items[i].candidate
                     items[i].wasConverted = true
@@ -1220,15 +1319,18 @@ final class SmartScorer {
             let lc = String(left.map { map[$0] ?? $0 })
             let rc = String(right.map { map[$0] ?? $0 })
 
-            // Disallow short function words / prepositions as sole left cut piece
-            if lc.count <= 3 && (ruFunctionWords.contains(lc.lowercased()) || enFunctionWords.contains(lc.lowercased())) {
+            // Disallow short function words / prepositions and bound prefixes as left cut piece
+            let lcLower = lc.lowercased()
+            if lc.count <= 3 && (ruFunctionWords.contains(lcLower) || enFunctionWords.contains(lcLower)) {
+                continue
+            }
+            if protectedSplitPrefixes.contains(lcLower) {
                 continue
             }
 
             guard classifyWord(lc, language: language) != .invalid,
                   classifyWord(rc, language: language) != .invalid else { continue }
             candidates.append((lc + " " + rc, rankSum(lc, rc, language: language)))
-            if candidates.count >= 3 { break }
         }
 
         if candidates.count == 1 { return candidates[0].text }

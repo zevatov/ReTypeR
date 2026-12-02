@@ -13,8 +13,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.3.5"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.4.0"
+    CURRENT_PROJECT_VERSION: "7"
     # Real Apple Development identity (stable public Team ID): amfid on
     # current macOS rejects ad-hoc signatures at launch ("The file is adhoc
     # signed or signed by an unknown certificate chain"), so Development-
@@ -59,7 +59,7 @@ targets:
     info:
       path: Sources/App/Info.plist
       properties:
-        CFBundleDisplayName: ReTypeR 1.3.5
+        CFBundleDisplayName: ReTypeR 1.4.0
         CFBundleName: ReTypeR
         CFBundleIdentifier: $(PRODUCT_BUNDLE_IDENTIFIER)
         # Keep versions resolved from build settings (single source of truth

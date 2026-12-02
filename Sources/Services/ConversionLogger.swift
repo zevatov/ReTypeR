@@ -8,6 +8,7 @@ final class ConversionLogger {
 
     private let queue = DispatchQueue(label: "com.retyper.conversionlogger")
     private let maxBytes: Int64 = 5 * 1024 * 1024
+    private let isoFormatter = ISO8601DateFormatter()
 
     private lazy var fileURL: URL = {
         let dir = FileManager.default
@@ -25,25 +26,27 @@ final class ConversionLogger {
         // default — neither rotation nor writing may run while it is off.
         guard PreferencesManager.shared.isConversionLogEnabled else { return }
 
-        let entry: [String: Any] = [
-            "ts": ISO8601DateFormatter().string(from: Date()),
-            "source": source,
-            "input": input,
-            "output": output,
-            "changed": changed
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: entry),
-              let line = String(data: data, encoding: .utf8) else { return }
-
+        let now = Date()
         queue.async { [weak self] in
             guard let self = self else { return }
+            let entry: [String: Any] = [
+                "ts": self.isoFormatter.string(from: now),
+                "source": source,
+                "input": input,
+                "output": output,
+                "changed": changed
+            ]
+            guard let data = try? JSONSerialization.data(withJSONObject: entry),
+                  let line = String(data: data, encoding: .utf8),
+                  let lineData = (line + "\n").data(using: .utf8) else { return }
+
             self.rotateIfNeeded()
-            if let handle = FileHandle(forWritingAtPath: self.fileURL.path) {
-                handle.seekToEndOfFile()
-                handle.write((line + "\n").data(using: .utf8)!)
-                try? handle.close()
+            if let handle = try? FileHandle(forWritingTo: self.fileURL) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: lineData)
             } else {
-                try? (line + "\n").data(using: .utf8)?.write(to: self.fileURL)
+                try? lineData.write(to: self.fileURL)
             }
         }
     }

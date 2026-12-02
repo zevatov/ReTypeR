@@ -26,7 +26,7 @@ xcodebuild build \
     -project "$ROOT/$APP_NAME.xcodeproj" \
     -scheme "$APP_NAME" \
     -configuration Release \
-    -destination 'platform=macOS' \
+    -destination 'generic/platform=macOS' \
     -derivedDataPath "$BUILD_DIR" \
     -quiet
 

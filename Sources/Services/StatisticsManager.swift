@@ -30,8 +30,9 @@ class StatisticsManager: ObservableObject {
 
     private let maxHistoryItems = 50
     private var cancellables = Set<AnyCancellable>()
+    private let historyFileURL: URL
 
-    private static var historyFileURL: URL {
+    private static var defaultHistoryFileURL: URL {
         let dir = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("ReTypeR", isDirectory: true)
@@ -39,7 +40,8 @@ class StatisticsManager: ObservableObject {
         return dir.appendingPathComponent("history.json")
     }
 
-    init() {
+    init(historyFileURL: URL = StatisticsManager.defaultHistoryFileURL) {
+        self.historyFileURL = historyFileURL
         loadHistory()
 
         // Reload history when the user toggles it on again.
@@ -72,14 +74,18 @@ class StatisticsManager: ObservableObject {
         totalConversions = 0
         totalCharactersConverted = 0
         history.removeAll()
-        saveHistory()
+        if PreferencesManager.shared.isHistoryEnabled {
+            saveHistory()
+        } else {
+            try? FileManager.default.removeItem(at: historyFileURL)
+        }
     }
 
     // MARK: - Persistence
 
     private func loadHistory() {
         guard PreferencesManager.shared.isHistoryEnabled,
-              let data = try? Data(contentsOf: Self.historyFileURL),
+              let data = try? Data(contentsOf: historyFileURL),
               let records = try? JSONDecoder().decode([ConversionRecord].self, from: data) else {
             return
         }
@@ -91,6 +97,6 @@ class StatisticsManager: ObservableObject {
               let data = try? JSONEncoder().encode(history) else {
             return
         }
-        try? data.write(to: Self.historyFileURL, options: .atomic)
+        try? data.write(to: historyFileURL, options: .atomic)
     }
 }
