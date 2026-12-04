@@ -29,6 +29,7 @@ class StatisticsManager: ObservableObject {
     @Published private(set) var history: [ConversionRecord] = []
 
     private let maxHistoryItems = 50
+    private let maxStoredRecordChars = 1_000
     private var cancellables = Set<AnyCancellable>()
     private let historyFileURL: URL
 
@@ -62,7 +63,13 @@ class StatisticsManager: ObservableObject {
 
         guard PreferencesManager.shared.isHistoryEnabled else { return }
 
-        let record = ConversionRecord(original: original, converted: converted)
+        let storedOriginal = original.count > maxStoredRecordChars
+            ? String(original.prefix(maxStoredRecordChars)) + "…"
+            : original
+        let storedConverted = converted.count > maxStoredRecordChars
+            ? String(converted.prefix(maxStoredRecordChars)) + "…"
+            : converted
+        let record = ConversionRecord(original: storedOriginal, converted: storedConverted)
         history.insert(record, at: 0)
         if history.count > maxHistoryItems {
             history.removeLast(history.count - maxHistoryItems)

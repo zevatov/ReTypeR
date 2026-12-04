@@ -52,6 +52,7 @@ class WindowManager: ObservableObject {
     
     @objc private func settingsWindowWillClose(notification: Notification) {
         if let window = notification.object as? NSWindow, window == settingsWindow {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
             settingsWindow = nil
         }
     }
@@ -98,21 +99,22 @@ class WindowManager: ObservableObject {
     
     @objc private func onboardingWindowWillClose(notification: Notification) {
         if let window = notification.object as? NSWindow, window == onboardingWindow {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: window)
             onboardingWindow = nil
         }
     }
     
     @MainActor
-    func showInfoToast(message: String) {
+    func showInfoToast(message: String, isWarning: Bool = false) {
         toastTimer?.invalidate()
         toastWindow?.close()
         
-        let toastView = InfoToast(message: message)
+        let toastView = InfoToast(message: message, isWarning: isWarning)
         let hostingView = NSHostingView(rootView: toastView)
-        hostingView.frame = NSRect(x: 0, y: 0, width: 320, height: 56)
+        hostingView.frame = NSRect(x: 0, y: 0, width: 340, height: 56)
         
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 56),
+            contentRect: NSRect(x: 0, y: 0, width: 340, height: 56),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -121,25 +123,30 @@ class WindowManager: ObservableObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .floating
+        panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = hostingView
         
         positionAtBottomCenter(panel)
-        presentToast(panel)
+        presentToast(panel, duration: isWarning ? 2.4 : 1.5)
     }
     
     @MainActor
     private func positionAtBottomCenter(_ panel: NSPanel) {
-        if let screen = NSScreen.main {
+        let mouseLocation = NSEvent.mouseLocation
+        let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
+        if let screen = targetScreen {
             let screenRect = screen.visibleFrame
-            let x = screenRect.origin.x + (screenRect.size.width - 320) / 2
+            let x = screenRect.origin.x + (screenRect.size.width - panel.frame.width) / 2
             let y = screenRect.origin.y + 40 // 40pt above dock/bottom
-            panel.setFrameOrigin(NSPoint(x: x, y: y))
+            panel.setFrameOrigin(NSPoint(x: x.rounded(), y: y.rounded()))
         }
     }
     
     @MainActor
-    private func presentToast(_ panel: NSPanel) {
+    private func presentToast(_ panel: NSPanel, duration: TimeInterval = 1.5) {
         self.toastWindow = panel
         
         // Fade in
@@ -151,8 +158,8 @@ class WindowManager: ObservableObject {
             panel.animator().alphaValue = 1.0
         }
         
-        // Automatically hide after 1.5 seconds
-        toastTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+        // Automatically hide after duration
+        toastTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
             guard let self = self else { return }
             Task { @MainActor in
                 self.hideToast()
@@ -179,6 +186,7 @@ class WindowManager: ObservableObject {
         panel.backgroundColor = .clear
         panel.hasShadow = true
         panel.level = .floating
+        panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentView = hostingView
         

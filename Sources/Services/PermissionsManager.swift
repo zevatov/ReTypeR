@@ -1,11 +1,17 @@
 import Foundation
 import ApplicationServices
 import AppKit
+import Carbon.HIToolbox
 
 class PermissionsManager: ObservableObject {
     static let shared = PermissionsManager()
     
     @Published var isAccessibilityGranted: Bool = false
+    
+    /// Returns true while macOS Secure Event Input is active (e.g. password fields).
+    func isSecureEventInputEnabled() -> Bool {
+        IsSecureEventInputEnabled()
+    }
     
     /// Polls AX trust state at runtime to detect permission revocation
     /// (C-04/FUN-2). Started lazily after the first confirmed grant so we

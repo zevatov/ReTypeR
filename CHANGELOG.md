@@ -6,6 +6,31 @@
 
 ## [Unreleased]
 
+## [1.4.1] — 2026-12-04
+
+### Fixed
+
+- **Защита `autoSelectAllText` и read-only областей (`TextService`, `ConversionEngine`)**:
+  - Если у пользователя уже есть выделенный текст, `Cmd+A` пропускается — выделение больше не расширяется до всей страницы/чата.
+  - Для нативных текстовых полей (`AXTextField`, `AXTextArea`, `AXComboBox`, `AXSearchField`) «Выделить всё» выполняется адресно через `kAXSelectedTextRangeAttribute` вместо глобального `Cmd+A`.
+  - Добавлена проверка редактируемости целевого элемента, запрет `Cmd+A` в эмуляторах терминала (`Terminal`, `iTerm2`, `Warp`, `Kitty`, `Alacritty`, `Ghostty`, `WezTerm`), проверка `IsSecureEventInputEnabled()` (поля паролей) и лимит на случайный захват больших областей (`> 4 000` символов или `> 25` строк при `autoSelectAllText`).
+  - `replaceSelectedText` больше не проваливается вслепую в `Cmd+V` на read-only элементах (например, `Conversation Log`), не показывает ложный Toast успеха и не загрязняет статистику/историю.
+  - Выполнение `SmartScorer` вынесено с главного потока на фоновую очередь (`com.retyper.scoring`), чтобы длинные фрагменты не вешали UI.
+- **Исправления `SmartScorer` по реальным логам (`#113`, `#117`, `#120`)**:
+  - Исправлена инверсия знака `kept`-доказательств в глобальном голосовании (`keptB + convertedAToB` для `A → B` vs `keptA + convertedBToA` для `B → A`), из-за которой русское начало фразы перевешивало английский хвост (`flktt` в `#120`) и портило русские несловарные слова (`эмулирует`, `сканирует`, `тег` в `#113`).
+  - Устранён ALL-CAPS bypass системного `NSSpellChecker` (`ЁЦКФЬЁ`, `КЕЧ`, `ФФВ` больше не валидируются как `.weakValid`).
+  - Введена локальная проверка соседних конвертированных слов (`radius = 3`), защита Markdown inline-кода (`` `WRAM` ``, `` `OAM` ``, `` `SBP` ``), имён файлов (`README.md`, `SECURITY.md`, `CHANGELOG.md`), CLI-флагов (`-v`, `-D`), `C++`, заглавных единиц (`KB`, `MiB`), `vs`, одиночных заглавных букв (`Слой B`, `Phase C.`) и защита от подмены слова запятой (`дубли` → `le,kb`).
+- **Энергоэффективность, UI и диагностика (`AppDelegate`, `WindowManager`, `AppLogger`, `StatisticsManager`)**:
+  - Удалён 1-секундный `statusTimer` перерисовки иконки меню-бара — обновление переведено на событийную модель (`AppleInterfaceThemeChangedNotification`, `didWakeNotification`, Combine).
+  - Добавлен приватный ротируемый диагностический логгер `AppLogger` (`~/Library/Application Support/ReTypeR/retyper.log`, `0600`, 1 МБ, TTL 7 дней) и метаданные в `ConversionLogger` (`app`, `axRole`, `autoSelectAll`, `latencyMs`).
+  - В `WindowManager` добавлено снятие `NotificationCenter` observer'ов, `ignoresMouseEvents = true` на Toast и позиционирование на экране под курсором; в `SettingsView` и `MenuBarView` закэширован `DateFormatter`; в `StatisticsManager` ограничен размер записи в `history.json` (`1 000` символов).
+
+### Changed
+
+- Версия приложения: **1.4.1 / build 8** (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` в [`project.yml`](project.yml)); `CFBundleDisplayName` унифицирован до `ReTypeR`.
+- `scripts/build_dmg.sh` проверяет Universal-архитектуры (`lipo -archs`), автоматически находит `dmgbuild` и генерирует `ReTypeR.dmg.sha256`.
+- Набор юнит-тестов расширен с 72 до **78 тестов** (`0 failures`).
+
 ## [1.4.0] — 2026-12-02
 
 ### Fixed

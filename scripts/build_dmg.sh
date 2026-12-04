@@ -35,6 +35,14 @@ if [ ! -d "$APP_PATH" ]; then
     exit 1
 fi
 
+echo "==> Verifying Universal architectures…"
+ARCHS=$(lipo -archs "$APP_PATH/Contents/MacOS/$APP_NAME")
+echo "    Architectures: $ARCHS"
+if [[ "$ARCHS" != *"arm64"* ]] || [[ "$ARCHS" != *"x86_64"* ]]; then
+    echo "ERROR: expected universal arm64 + x86_64 binary, got: $ARCHS" >&2
+    exit 1
+fi
+
 echo "==> Cleaning extended attributes (codesign detritus guard)…"
 xattr -cr "$APP_PATH" 2>/dev/null || true
 
@@ -61,16 +69,34 @@ echo "==> Removing stale DMG…"
 rm -f "$DMG_PATH"
 
 echo "==> Creating DMG via dmgbuild…"
-/opt/anaconda3/bin/dmgbuild -s "$ROOT/dmg_settings.py" \
-    -D app="$STAGED_APP_PATH" \
-    -D background="$ROOT/dmg_background.png" \
-    -D icon="$ROOT/scripts/dmg_assets/icon.icns" \
-    "$DMG_TITLE" "$DMG_PATH"
+DMGBUILD_BIN="${DMGBUILD_BIN:-}"
+if [ -z "$DMGBUILD_BIN" ]; then
+    if command -v dmgbuild >/dev/null 2>&1; then
+        DMGBUILD_BIN=$(command -v dmgbuild)
+    elif [ -x "/opt/anaconda3/bin/dmgbuild" ]; then
+        DMGBUILD_BIN="/opt/anaconda3/bin/dmgbuild"
+    fi
+fi
 
-echo "==> Setting custom icon on DMG file…"
-swift "$ROOT/scripts/set_dmg_icon.swift" "$DMG_PATH" "$ROOT/scripts/dmg_assets/app_icon.png"
+if [ -n "$DMGBUILD_BIN" ] && [ -x "$DMGBUILD_BIN" ]; then
+    "$DMGBUILD_BIN" -s "$ROOT/dmg_settings.py" \
+        -D app="$STAGED_APP_PATH" \
+        -D background="$ROOT/dmg_background.png" \
+        -D icon="$ROOT/scripts/dmg_assets/icon.icns" \
+        "$DMG_TITLE" "$DMG_PATH"
+
+    echo "==> Setting custom icon on DMG file…"
+    swift "$ROOT/scripts/set_dmg_icon.swift" "$DMG_PATH" "$ROOT/scripts/dmg_assets/app_icon.png"
+else
+    echo "==> dmgbuild not found; falling back to hdiutil…"
+    ln -s /Applications "$STAGING/Applications"
+    hdiutil create -volname "$DMG_TITLE" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+fi
 
 rm -rf "$STAGING"
 
+echo "==> Writing SHA256 checksum…"
+(cd "$ROOT" && shasum -a 256 "$(basename "$DMG_PATH")") | tee "$DMG_PATH.sha256"
+
 echo "==> Done: $DMG_PATH"
-ls -lh "$DMG_PATH"
+ls -lh "$DMG_PATH" "$DMG_PATH.sha256"

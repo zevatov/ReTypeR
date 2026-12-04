@@ -21,7 +21,16 @@ final class ConversionLogger {
     /// - Parameters:
     ///   - source: where the conversion came from ("hotkey" or "ocr")
     ///   - changed: whether the converter actually modified the text
-    func log(source: String, input: String, output: String, changed: Bool) {
+    func log(
+        source: String,
+        input: String,
+        output: String,
+        changed: Bool,
+        appBundleID: String? = nil,
+        axRole: String? = nil,
+        usedAutoSelectAll: Bool = false,
+        latencyMs: Int? = nil
+    ) {
         // Privacy-first (S-03/REL-4): the log is opt-in and disabled by
         // default — neither rotation nor writing may run while it is off.
         guard PreferencesManager.shared.isConversionLogEnabled else { return }
@@ -29,13 +38,23 @@ final class ConversionLogger {
         let now = Date()
         queue.async { [weak self] in
             guard let self = self else { return }
-            let entry: [String: Any] = [
+            var entry: [String: Any] = [
                 "ts": self.isoFormatter.string(from: now),
                 "source": source,
                 "input": input,
                 "output": output,
-                "changed": changed
+                "changed": changed,
+                "autoSelectAll": usedAutoSelectAll
             ]
+            if let appBundleID, !appBundleID.isEmpty {
+                entry["app"] = appBundleID
+            }
+            if let axRole, !axRole.isEmpty {
+                entry["axRole"] = axRole
+            }
+            if let latencyMs {
+                entry["latencyMs"] = latencyMs
+            }
             guard let data = try? JSONSerialization.data(withJSONObject: entry),
                   let line = String(data: data, encoding: .utf8),
                   let lineData = (line + "\n").data(using: .utf8) else { return }

@@ -280,4 +280,165 @@ final class SyntheticKeyRegressionTests: XCTestCase {
             postSelected: nil
         ))
     }
+
+    // MARK: - v1.4.1 Log Regressions (#113, #117, #120) & Auto-Select Guards
+
+    /// Log #120: Russian prefix (`keptB`) must reinforce A→B conversion (not flip the
+    /// global vote to B→A), so trailing typo `flktt` → `адлее` converts while `pypl`
+    /// (consonantal RU candidate «знзд») stays untouched.
+    func testLog20RussianPrefixWithMistypedTailConvertsFlkttAndKeepsPypl() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "так вопрос а что мы делаем с версиями на хагинфейс и pypl gjrf jndtnm yf djghjcs gjnjv crf;e xnj ltkftv flktt"
+        let output = LayoutMapper.shared.convert(input, smart: true, source: .hotkey)
+        XCTAssertEqual(
+            output,
+            "так вопрос а что мы делаем с версиями на хагинфейс и pypl пока ответь на вопросы потом скажу что делаем адлее"
+        )
+    }
+
+    /// Log #113: valid Russian words (`эмулирует`, `сканирует`, `дубли`, `тег`) and
+    /// Markdown inline code / ALL-CAPS acronyms (`WRAM`, `OAM`, `SBP`, `KB`, `C++`,
+    /// `Слой B`, `vs`) must never be corrupted in technical Russian documents.
+    func testLog21TechnicalRussianDocumentPreservesCodeAndRussianWords() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "Нативное C++ ядро игнорирует `WRAM` (32 KB RAM) и `OAM`, не эмулирует DPCM, сканирует тег в Слой B (`ROL` vs `ROR`, 256 B, дубли `SBP`) и -v`."
+        let output = LayoutMapper.shared.convert(input, smart: true, source: .hotkey)
+        XCTAssertEqual(output, input)
+    }
+
+    /// Log #117: filenames (`README.md`, `SECURITY.md`, `CHANGELOG.md,`), CLI flags
+    /// (`-D`, `cargo fmt`), units (`MiB`), acronyms (`RTX`, `AAD`, `DDP`), and `Phase C.`
+    /// must remain intact even when a trailing mistyped Russian fragment is present.
+    func testLog22FilenamesAcronymsAndUnitsSurviveAlongsideMistypedTail() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "Обновлены README.md, SECURITY.md и CHANGELOG.md, проверены RTX, AAD, DDP, 131.9 MiB, cargo fmt, -D warnings и Phase C. Теперь ghjljk;b"
+        let output = LayoutMapper.shared.convert(input, smart: true, source: .hotkey)
+        XCTAssertTrue(output.contains("README.md,"), "README.md corrupted: \(output)")
+        XCTAssertTrue(output.contains("SECURITY.md"), "SECURITY.md corrupted: \(output)")
+        XCTAssertTrue(output.contains("CHANGELOG.md,"), "CHANGELOG.md corrupted: \(output)")
+        XCTAssertTrue(output.contains("RTX,"), "RTX corrupted: \(output)")
+        XCTAssertTrue(output.contains("AAD,"), "AAD corrupted: \(output)")
+        XCTAssertTrue(output.contains("DDP,"), "DDP corrupted: \(output)")
+        XCTAssertTrue(output.contains("131.9 MiB,"), "MiB corrupted: \(output)")
+        XCTAssertTrue(output.contains("cargo fmt,"), "cargo fmt corrupted: \(output)")
+        XCTAssertTrue(output.contains("-D warnings"), "-D corrupted: \(output)")
+        XCTAssertTrue(output.contains("Phase C."), "Phase C. corrupted: \(output)")
+        XCTAssertTrue(output.hasSuffix("продолжи"), "mistyped tail not converted: \(output)")
+    }
+
+    /// Auto-select-all must never fire Cmd+A when text is already selected, in
+    /// terminal emulators, or on read-only containers; and must prefer scoped AX
+    /// selection on native editable text fields.
+    func testAutoSelectDecisionGuards() {
+        XCTAssertEqual(
+            TextService.decideAutoSelectAction(
+                hasExistingSelection: true,
+                existingText: "ghbdtn",
+                editability: .editable,
+                bundleID: "com.apple.Notes",
+                canUseScopedAXRange: true
+            ),
+            .skippedAlreadySelected(existingText: "ghbdtn")
+        )
+
+        if case .refused = TextService.decideAutoSelectAction(
+            hasExistingSelection: false,
+            existingText: nil,
+            editability: .editable,
+            bundleID: "com.apple.Terminal",
+            canUseScopedAXRange: false
+        ) {
+            // Expected refusal in Terminal
+        } else {
+            XCTFail("Terminal apps must refuse synthetic Cmd+A auto-select")
+        }
+
+        if case .refused = TextService.decideAutoSelectAction(
+            hasExistingSelection: false,
+            existingText: nil,
+            editability: .readOnly(reason: "role=AXStaticText"),
+            bundleID: "com.example.Chat",
+            canUseScopedAXRange: false
+        ) {
+            // Expected refusal on read-only container
+        } else {
+            XCTFail("Read-only AX elements must refuse auto-select")
+        }
+
+        XCTAssertEqual(
+            TextService.decideAutoSelectAction(
+                hasExistingSelection: false,
+                existingText: nil,
+                editability: .editable,
+                bundleID: "com.apple.Notes",
+                canUseScopedAXRange: true
+            ),
+            .selectedViaAXRange
+        )
+    }
+
+    func testEditabilityClassificationAndRunawayAutoSelectGuard() {
+        XCTAssertEqual(
+            TextService.classifyEditability(
+                role: "AXStaticText",
+                isValueSettable: false,
+                isSelectedTextSettable: false,
+                isEditableAttr: nil,
+                hasSelectedRange: false
+            ),
+            .readOnly(reason: "role=AXStaticText")
+        )
+        XCTAssertEqual(
+            TextService.classifyEditability(
+                role: "AXWebArea",
+                isValueSettable: false,
+                isSelectedTextSettable: false,
+                isEditableAttr: false,
+                hasSelectedRange: false
+            ),
+            .readOnly(reason: "role=AXWebArea_not_editable")
+        )
+        XCTAssertEqual(
+            TextService.classifyEditability(
+                role: "AXTextArea",
+                isValueSettable: true,
+                isSelectedTextSettable: true,
+                isEditableAttr: true,
+                hasSelectedRange: true
+            ),
+            .editable
+        )
+
+        XCTAssertFalse(TextService.isRunawayAutoSelection("обычное сообщение на 500 символов"))
+        XCTAssertTrue(TextService.isRunawayAutoSelection(String(repeating: "a", count: 4_500)))
+        XCTAssertTrue(TextService.isRunawayAutoSelection(Array(repeating: "line", count: 30).joined(separator: "\n")))
+    }
+
+    func testAppLoggerSanitizesURLsAndQuerySecrets() {
+        let sanitized = AppLogger.sanitize("fetch https://api.example.com/v1?token=secret123&key=abc ok")
+        XCTAssertFalse(sanitized.contains("secret123"))
+        XCTAssertFalse(sanitized.contains("https://"))
+        XCTAssertTrue(sanitized.contains("<url-redacted>"))
+    }
 }

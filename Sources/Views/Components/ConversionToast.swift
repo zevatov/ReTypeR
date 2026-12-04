@@ -73,20 +73,33 @@ struct ConversionToast: View {
 /// Simple single-line informational toast with SingAR styling.
 struct InfoToast: View {
     let message: String
+    var isWarning: Bool = false
 
     private var isSuccess: Bool {
-        message.contains("Скопировано")
+        !isWarning && message.contains("Скопировано")
+    }
+
+    private var accentColor: Color {
+        if isWarning { return Color.brandAmber }
+        if isSuccess { return Color.brandGreen }
+        return Color.brandAccent
+    }
+
+    private var iconName: String {
+        if isWarning { return "exclamationmark.triangle.fill" }
+        if isSuccess { return "checkmark" }
+        return "info"
     }
 
     var body: some View {
         HStack(spacing: 10) {
             ZStack {
                 Circle()
-                    .fill(isSuccess ? Color.brandGreen.opacity(0.18) : Color.brandAccent.opacity(0.18))
+                    .fill(accentColor.opacity(0.18))
                     .frame(width: 30, height: 30)
-                Image(systemName: isSuccess ? "checkmark" : "info")
+                Image(systemName: iconName)
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundColor(isSuccess ? Color.brandGreen : Color.brandAccent)
+                    .foregroundColor(accentColor)
             }
 
             Text(message)
@@ -97,7 +110,7 @@ struct InfoToast: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
-        .frame(width: 320, height: 56)
+        .frame(width: 340, height: 56)
         .background(
             ZStack {
                 VisualEffectView(material: .hudWindow, blendingMode: .behindWindow)

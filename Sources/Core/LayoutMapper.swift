@@ -133,6 +133,54 @@ class LayoutMapper {
         return convertDetailed(text, smart: smart, source: source).text
     }
     
+    /// Thread-safe snapshot captured on the Main Thread (where Carbon TIS APIs
+    /// must run) so `SmartScorer` can execute off the Main Thread without stalls.
+    struct ConversionSnapshot {
+        let aToB: [Character: Character]
+        let bToA: [Character: Character]
+        let languageA: String
+        let languageB: String
+        let smart: Bool
+        let tieBreakAToB: Bool
+    }
+
+    func captureConversionSnapshot(smart: Bool) -> ConversionSnapshot {
+        if aToBMap.isEmpty || bToAMap.isEmpty {
+            PreferencesManager.shared.updateMapping()
+        }
+        let langA = LayoutMapper.languageCode(for: PreferencesManager.shared.primaryLayoutID)
+        let langB = LayoutMapper.languageCode(for: PreferencesManager.shared.secondaryLayoutID)
+        let tieBreak = tieBreakPrefersAToB()
+        return ConversionSnapshot(
+            aToB: aToBMap,
+            bToA: bToAMap,
+            languageA: langA,
+            languageB: langB,
+            smart: smart,
+            tieBreakAToB: tieBreak
+        )
+    }
+
+    static func convertDetailed(
+        _ text: String,
+        using snapshot: ConversionSnapshot,
+        source: ConversionSource = .hotkey
+    ) -> ConversionResult {
+        guard snapshot.smart else {
+            let basic = convertBasic(text, aToB: snapshot.aToB, bToA: snapshot.bToA, tieBreakAToB: snapshot.tieBreakAToB)
+            return ConversionResult(text: basic, dominantSourceScript: nil, changed: basic != text)
+        }
+        return SmartScorer.shared.convert(
+            text,
+            aToB: snapshot.aToB,
+            bToA: snapshot.bToA,
+            languageA: snapshot.languageA,
+            languageB: snapshot.languageB,
+            source: source,
+            tieBreakerAToB: { snapshot.tieBreakAToB }
+        )
+    }
+
     /// Full result adapter (v1.3 §1.8): exposes the scorer's decision so the
     /// engine can switch layouts by OUTPUT dominance instead of counting input.
     func convertDetailed(
@@ -140,57 +188,31 @@ class LayoutMapper {
         smart: Bool = true,
         source: ConversionSource = .hotkey
     ) -> ConversionResult {
-        if aToBMap.isEmpty || bToAMap.isEmpty {
-            PreferencesManager.shared.updateMapping()
-        }
-
-        guard smart else {
-            let basic = convertBasic(text)
-            // Basic mode has no per-token analysis; report no dominant script.
-            return ConversionResult(text: basic, dominantSourceScript: nil, changed: basic != text)
-        }
-        
-        let langA = LayoutMapper.languageCode(for: PreferencesManager.shared.primaryLayoutID)
-        let langB = LayoutMapper.languageCode(for: PreferencesManager.shared.secondaryLayoutID)
-        
-        return SmartScorer.shared.convert(
-            text,
-            aToB: aToBMap,
-            bToA: bToAMap,
-            languageA: langA,
-            languageB: langB,
-            source: source,
-            tieBreakerAToB: { [weak self] in self?.tieBreakPrefersAToB() ?? false }
-        )
+        let snapshot = captureConversionSnapshot(smart: smart)
+        return Self.convertDetailed(text, using: snapshot, source: source)
     }
-    
-    private func convertBasic(_ text: String) -> String {
-        if aToBMap.isEmpty || bToAMap.isEmpty {
-            PreferencesManager.shared.updateMapping()
-        }
 
-        let countA = text.filter { aToBMap.keys.contains($0) }.count
-        let countB = text.filter { bToAMap.keys.contains($0) }.count
-        
+    private static func convertBasic(
+        _ text: String,
+        aToB: [Character: Character],
+        bToA: [Character: Character],
+        tieBreakAToB: Bool
+    ) -> String {
+        let countA = text.filter { aToB.keys.contains($0) }.count
+        let countB = text.filter { bToA.keys.contains($0) }.count
+
         if countA != countB {
             if countA > countB {
-                return String(text.map { aToBMap[$0] ?? $0 })
+                return String(text.map { aToB[$0] ?? $0 })
             } else {
-                return String(text.map { bToAMap[$0] ?? $0 })
+                return String(text.map { bToA[$0] ?? $0 })
             }
         } else {
-            // Tie-breaker: use active keyboard layout
-            if let currentSource = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
-               let currentID = getLayoutID(for: currentSource) {
-                // If currently active layout is primary (A), convert A -> B
-                if currentID == PreferencesManager.shared.primaryLayoutID {
-                    return String(text.map { aToBMap[$0] ?? $0 })
-                } else {
-                    return String(text.map { bToAMap[$0] ?? $0 })
-                }
+            if tieBreakAToB {
+                return String(text.map { aToB[$0] ?? $0 })
+            } else {
+                return String(text.map { bToA[$0] ?? $0 })
             }
-            // Default fallback
-            return String(text.map { bToAMap[$0] ?? $0 })
         }
     }
     

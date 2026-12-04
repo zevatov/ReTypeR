@@ -6,7 +6,6 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
-    private var statusTimer: Timer?
     
     var statusItem: NSStatusItem!
     private var popover: NSPopover?
@@ -14,6 +13,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Run as accessory app (menu-bar only, no Dock icon)
         NSApp.setActivationPolicy(.accessory)
+        _ = AppLogger.shared
 
         // Build initial keyboard layout mapping
         PreferencesManager.shared.updateMapping()
@@ -24,16 +24,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Check Accessibility permission on startup
         PermissionsManager.shared.checkAccessibility()
         
-        // If not granted, present the Onboarding View to guide the user
-        if !PermissionsManager.shared.isAccessibilityGranted {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                WindowManager.shared.showOnboarding()
-            }
-        } else {
-            // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
-            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
+        if !AppLogger.isRunningTests {
+            // If not granted, present the Onboarding View to guide the user
+            if !PermissionsManager.shared.isAccessibilityGranted {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    WindowManager.shared.showOnboarding()
+                }
+            } else {
+                // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
+                }
             }
         }
         
@@ -41,7 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PermissionsManager.shared.$isAccessibilityGranted
             .receive(on: DispatchQueue.main)
             .sink { isGranted in
-                if isGranted {
+                if isGranted && !AppLogger.isRunningTests {
                     HotkeyManager.shared.setup()
                 }
             }
@@ -55,22 +57,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
             
-        // Reactively update menu bar status icon on permission changes
+        // Event-driven menu bar icon refresh (zero idle CPU polling):
+        // react to permission changes, app enable/pause toggle, appearance changes, and wake.
         PermissionsManager.shared.$isAccessibilityGranted
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.updateStatusIcon()
-                }
+                self?.updateStatusIcon()
             }
             .store(in: &cancellables)
 
-        // Periodic heartbeat to refresh icon and detect permission/theme changes (identical to SingAR)
-        statusTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
+        NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
                 self?.updateStatusIcon()
             }
-        }
+            .store(in: &cancellables)
+
+        DistributedNotificationCenter.default()
+            .publisher(for: Notification.Name("AppleInterfaceThemeChangedNotification"))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.updateStatusIcon()
+            }
+            .store(in: &cancellables)
+
+        NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                PermissionsManager.shared.checkAccessibility()
+                self?.updateStatusIcon()
+            }
+            .store(in: &cancellables)
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -79,7 +98,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     deinit {
-        statusTimer?.invalidate()
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
         }

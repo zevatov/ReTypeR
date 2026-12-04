@@ -65,7 +65,7 @@ struct MenuBarView: View {
                     HStack(spacing: 4) {
                         Text("ReTypeR")
                             .font(.system(size: 14, weight: .bold))
-                        Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0")")
+                        Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1")")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                     }
@@ -312,9 +312,13 @@ struct MenuBarView: View {
         return fullName
     }
 
-    private func formatTime(_ date: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private func formatTime(_ date: Date) -> String {
+        Self.timeFormatter.string(from: date)
     }
 }

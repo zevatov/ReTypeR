@@ -34,7 +34,7 @@ struct SettingsView: View {
                         Text("ReTypeR")
                             .font(.system(size: 18, weight: .bold))
                         HStack(spacing: 6) {
-                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.0")")
+                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1")")
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
 
@@ -478,7 +478,18 @@ struct SettingsView: View {
                                     NSWorkspace.shared.open(url)
                                 }
                             }) {
-                                Label("Открыть conversion_log.jsonl", systemImage: "doc.text")
+                                Label("conversion_log.jsonl", systemImage: "doc.text")
+                                    .font(.system(size: 11))
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button(action: {
+                                let url = AppLogger.logFileURL
+                                if FileManager.default.fileExists(atPath: url.path) {
+                                    NSWorkspace.shared.open(url)
+                                }
+                            }) {
+                                Label("retyper.log", systemImage: "stethoscope")
                                     .font(.system(size: 11))
                             }
                             .buttonStyle(.bordered)
@@ -611,9 +622,13 @@ struct SettingsView: View {
         }
     }
 
-    private func formatTime(_ date: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.timeStyle = .short
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    private func formatTime(_ date: Date) -> String {
+        Self.timeFormatter.string(from: date)
     }
 }

@@ -6,9 +6,9 @@
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B%20(Sequoia)-black?style=for-the-badge&logo=apple&logoColor=white)](https://apple.com/macos)
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org)
-[![Tests Passing](https://img.shields.io/badge/Tests-72%2F72%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-78%2F78%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.4.0-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
+[![Release](https://img.shields.io/badge/Release-v1.4.1-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
 
 <br/>
 
@@ -16,7 +16,7 @@
 
 <br/>
 
-[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v140) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
+[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v141) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
 
 </div>
 
@@ -50,7 +50,7 @@
 
 ---
 
-## Возможности v1.4.0
+## Возможности v1.4.1
 
 ### Умная конвертация раскладок (классы A–H)
 

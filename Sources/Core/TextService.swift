@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import ApplicationServices
+import Carbon.HIToolbox
 
 /// Reads and replaces the selected text of the frontmost application.
 ///
@@ -9,6 +10,83 @@ import ApplicationServices
 /// pasteboard contents (used by apps that expose no AX text attributes).
 class TextService {
     static let shared = TextService()
+
+    enum TargetEditability: Equatable {
+        case editable
+        case readOnly(reason: String)
+        case unknown
+    }
+
+    enum AutoSelectOutcome: Equatable {
+        /// User already had non-empty selection — Cmd+A was skipped.
+        case skippedAlreadySelected(existingText: String?)
+        /// Selected all inside the focused element via AXSelectedTextRange (scoped, no Cmd+A).
+        case selectedViaAXRange
+        /// Selected all via synthetic Cmd+A (for editable WebArea / non-AX inputs).
+        case selectedViaCmdA
+        /// Refused because target is read-only, secure input, or a terminal scrollback.
+        case refused(userMessage: String, reason: String)
+    }
+
+    struct FocusedTargetSnapshot {
+        let bundleID: String?
+        let role: String?
+        let editability: TargetEditability
+        let selectedText: String?
+        let selectedRangeLength: Int?
+        let valueUTF16Length: Int?
+        let canSetSelectedRange: Bool
+    }
+
+    /// Bundle IDs of terminal emulators where synthetic Cmd+A selects the entire
+    /// read-only scrollback buffer instead of the current prompt line.
+    static let terminalBundleIDs: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "dev.warp.Warp-Stable",
+        "dev.warp.Warp",
+        "net.kovidgoyal.kitty",
+        "io.alacritty",
+        "org.alacritty",
+        "com.mitchellh.ghostty",
+        "co.zeit.hyper",
+        "com.github.wez.wezterm"
+    ]
+
+    /// Roles that represent non-editable containers/views unless explicitly marked
+    /// editable (`AXEditable == true` or `AXSelectedText` settable).
+    private static let readOnlyRoles: Set<String> = [
+        "AXStaticText",
+        "AXScrollArea",
+        "AXWindow",
+        "AXApplication",
+        "AXList",
+        "AXTable",
+        "AXOutline",
+        "AXButton",
+        "AXToolbar",
+        "AXMenuBar",
+        "AXMenu",
+        "AXImage",
+        "AXLink",
+        "AXHeading",
+        "AXRow",
+        "AXCell",
+        "AXSheet",
+        "AXDrawer"
+    ]
+
+    private static let editableTextRoles: Set<String> = [
+        "AXTextField",
+        "AXTextArea",
+        "AXComboBox",
+        "AXSearchField"
+    ]
+
+    /// Max bounds for autoSelectAllText captures to prevent converting an entire
+    /// chat log, web page, or terminal scrollback accidentally.
+    static let autoSelectMaxChars = 4_000
+    static let autoSelectMaxNewlines = 25
 
     private let systemWideElement = AXUIElementCreateSystemWide()
     private let operationTimeout: TimeInterval = 1.0
@@ -19,7 +97,182 @@ class TextService {
     /// delayed restores when a newer clipboard operation begins.
     private var clipboardSessionToken: UInt64 = 0
 
+    // MARK: - Pure Decision Helpers (unit-testable)
+
+    static func isTerminalBundleID(_ bundleID: String?) -> Bool {
+        guard let bundleID, !bundleID.isEmpty else { return false }
+        return terminalBundleIDs.contains(bundleID)
+    }
+
+    static func classifyEditability(
+        role: String?,
+        isValueSettable: Bool,
+        isSelectedTextSettable: Bool,
+        isEditableAttr: Bool?,
+        hasSelectedRange: Bool
+    ) -> TargetEditability {
+        if isSelectedTextSettable || isValueSettable || isEditableAttr == true {
+            return .editable
+        }
+        guard let role, !role.isEmpty else {
+            return .unknown
+        }
+        if editableTextRoles.contains(role) {
+            if isEditableAttr == false {
+                return .readOnly(reason: "role=\(role)_editable_false")
+            }
+            return hasSelectedRange ? .editable : .unknown
+        }
+        if role == "AXWebArea" {
+            // Read-only web views / Electron conversation logs expose AXWebArea
+            // with AXEditable=false (or unset) and non-settable AXValue/AXSelectedText.
+            if isEditableAttr == false {
+                return .readOnly(reason: "role=AXWebArea_not_editable")
+            }
+            return .unknown
+        }
+        if readOnlyRoles.contains(role) {
+            return .readOnly(reason: "role=\(role)")
+        }
+        if role == "AXGroup" && isEditableAttr == false {
+            return .readOnly(reason: "role=AXGroup_not_editable")
+        }
+        return .unknown
+    }
+
+    static func isRunawayAutoSelection(
+        _ text: String,
+        maxChars: Int = TextService.autoSelectMaxChars,
+        maxNewlines: Int = TextService.autoSelectMaxNewlines
+    ) -> Bool {
+        if text.count > maxChars {
+            return true
+        }
+        var newlines = 0
+        for ch in text where ch == "\n" || ch == "\r" {
+            newlines += 1
+            if newlines > maxNewlines {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func decideAutoSelectAction(
+        hasExistingSelection: Bool,
+        existingText: String?,
+        editability: TargetEditability,
+        bundleID: String?,
+        canUseScopedAXRange: Bool
+    ) -> AutoSelectOutcome {
+        if hasExistingSelection {
+            return .skippedAlreadySelected(existingText: existingText)
+        }
+        if isTerminalBundleID(bundleID) {
+            return .refused(
+                userMessage: "В терминале выделите текст вручную (⌘A выделит всю историю)",
+                reason: "terminal_app_\(bundleID ?? "unknown")"
+            )
+        }
+        if case .readOnly(let reason) = editability {
+            return .refused(
+                userMessage: "Кликните в поле ввода — текущая область только для чтения",
+                reason: reason
+            )
+        }
+        if canUseScopedAXRange {
+            return .selectedViaAXRange
+        }
+        return .selectedViaCmdA
+    }
+
     // MARK: - Public API
+
+    func inspectFocusedTarget() -> FocusedTargetSnapshot {
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        guard let element = focusedElement() else {
+            return FocusedTargetSnapshot(
+                bundleID: bundleID,
+                role: nil,
+                editability: .unknown,
+                selectedText: nil,
+                selectedRangeLength: nil,
+                valueUTF16Length: nil,
+                canSetSelectedRange: false
+            )
+        }
+
+        let role = getAXStringAttribute(element, attribute: kAXRoleAttribute as CFString)
+        let isValueSettable = isAXAttributeSettable(element, attribute: kAXValueAttribute as CFString)
+        let isSelectedTextSettable = isAXAttributeSettable(element, attribute: kAXSelectedTextAttribute as CFString)
+        let isEditableAttr = getAXBoolAttribute(element, attribute: "AXEditable" as CFString)
+        let selectedRange = getAXSelectedTextRange(element)
+        let selectedText = getAXStringAttribute(element, attribute: kAXSelectedTextAttribute as CFString)
+        let valueLength = getAXStringAttribute(element, attribute: kAXValueAttribute as CFString).map { ($0 as NSString).length }
+        let canSetRange = isAXAttributeSettable(element, attribute: kAXSelectedTextRangeAttribute as CFString)
+
+        let editability = Self.classifyEditability(
+            role: role,
+            isValueSettable: isValueSettable,
+            isSelectedTextSettable: isSelectedTextSettable,
+            isEditableAttr: isEditableAttr,
+            hasSelectedRange: selectedRange != nil
+        )
+
+        return FocusedTargetSnapshot(
+            bundleID: bundleID,
+            role: role,
+            editability: editability,
+            selectedText: selectedText,
+            selectedRangeLength: selectedRange?.length,
+            valueUTF16Length: valueLength,
+            canSetSelectedRange: canSetRange
+        )
+    }
+
+    /// Selects all text ONLY when there is no existing selection and the focused
+    /// target is safe to select all in. Prefers scoped AXSelectedTextRange on
+    /// native controls to prevent Cmd+A from leaking into parent chat/web panes.
+    func selectAllIfNeeded(completion: @escaping (AutoSelectOutcome) -> Void) {
+        let snapshot = inspectFocusedTarget()
+        let hasNonEmptySelectedText = (snapshot.selectedText?.isEmpty == false)
+        let hasPositiveRange = (snapshot.selectedRangeLength ?? 0) > 0
+        let hasExisting = hasNonEmptySelectedText || hasPositiveRange
+
+        let isNativeEditableRole = snapshot.role.map { Self.editableTextRoles.contains($0) } ?? false
+        let canUseScopedAX = isNativeEditableRole
+            && snapshot.canSetSelectedRange
+            && (snapshot.valueUTF16Length ?? 0) > 0
+
+        let decision = Self.decideAutoSelectAction(
+            hasExistingSelection: hasExisting,
+            existingText: snapshot.selectedText,
+            editability: snapshot.editability,
+            bundleID: snapshot.bundleID,
+            canUseScopedAXRange: canUseScopedAX
+        )
+
+        switch decision {
+        case .skippedAlreadySelected, .refused:
+            completion(decision)
+        case .selectedViaAXRange:
+            if let element = focusedElement(),
+               let utf16Len = snapshot.valueUTF16Length,
+               utf16Len > 0,
+               setAXSelectedTextRange(CFRange(location: 0, length: utf16Len), on: element) {
+                completion(.selectedViaAXRange)
+                return
+            }
+            // Fallback to Cmd+A if scoped AX range set unexpectedly failed.
+            selectAllText {
+                completion(.selectedViaCmdA)
+            }
+        case .selectedViaCmdA:
+            selectAllText {
+                completion(.selectedViaCmdA)
+            }
+        }
+    }
 
     func selectAllText(completion: @escaping () -> Void) {
         simulateKeyPress(.selectAll) // Cmd+A
@@ -43,14 +296,32 @@ class TextService {
     func replaceSelectedText(
         with newText: String,
         onCommitted: ((_ usedPaste: Bool) -> Void)? = nil,
+        onRejected: ((_ userMessage: String, _ reason: String) -> Void)? = nil,
         onFinished: (() -> Void)? = nil
     ) {
+        if IsSecureEventInputEnabled() {
+            lastAXSelectedText = nil
+            onRejected?("Защищённый ввод (пароль) — замена отключена", "secure_input")
+            onFinished?()
+            return
+        }
+
         // Silent guard: if the selection changed since it was read,
         // cancel the replacement without dialogs to keep the focus.
         if let expected = lastAXSelectedText,
            let current = getSelectedTextViaAccessibility(),
            current != expected {
             lastAXSelectedText = nil
+            onFinished?()
+            return
+        }
+
+        // Guard against pasting into a known read-only element (e.g. Electron
+        // Conversation Log / AXStaticText / AXWindow).
+        let targetSnapshot = inspectFocusedTarget()
+        if case .readOnly(let reason) = targetSnapshot.editability {
+            lastAXSelectedText = nil
+            onRejected?("Область только для чтения — кликните в поле ввода", reason)
             onFinished?()
             return
         }
@@ -137,6 +408,28 @@ class TextService {
         let result = AXUIElementCopyAttributeValue(element, attribute, &value)
         guard result == .success, let str = value as? String else { return nil }
         return str
+    }
+
+    private func getAXBoolAttribute(_ element: AXUIElement, attribute: CFString) -> Bool? {
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, attribute, &value)
+        guard result == .success, let num = value as? NSNumber else { return nil }
+        return num.boolValue
+    }
+
+    private func getAXSelectedTextRange(_ element: AXUIElement) -> CFRange? {
+        var value: CFTypeRef?
+        let result = AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &value)
+        guard result == .success, let cfVal = value, CFGetTypeID(cfVal) == AXValueGetTypeID() else { return nil }
+        var range = CFRange()
+        guard AXValueGetValue(cfVal as! AXValue, .cfRange, &range) else { return nil }
+        return range
+    }
+
+    private func setAXSelectedTextRange(_ range: CFRange, on element: AXUIElement) -> Bool {
+        var mutableRange = range
+        guard let axRange = AXValueCreate(.cfRange, &mutableRange) else { return false }
+        return AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, axRange) == .success
     }
 
     private func isAXAttributeSettable(_ element: AXUIElement, attribute: CFString) -> Bool {
