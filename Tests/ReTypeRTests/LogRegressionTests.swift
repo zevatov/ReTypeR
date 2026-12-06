@@ -441,4 +441,113 @@ final class SyntheticKeyRegressionTests: XCTestCase {
         XCTAssertFalse(sanitized.contains("https://"))
         XCTAssertTrue(sanitized.contains("<url-redacted>"))
     }
+
+    // MARK: - v1.4.2 Log Regressions, Layout Switch Side & Conversion Improvements
+
+    /// Production conversion_log.jsonl failure: Russian phrase ending in
+    /// mistyped 5-letter no-vowel word `nfrlt` («такде» <- «также») left unchanged.
+    func testLog23MixedRussianSentenceTrailingTypoNfrltAndWhisper() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "не работает нихуя приложение я скачал виспер и один и другой протестил и пиздец чекни логи посмоти в чем проблема как будто вообще не реагирует nfrlt "
+        let result = LayoutMapper.shared.convertDetailed(input, smart: true, source: .hotkey)
+        XCTAssertTrue(result.changed)
+        XCTAssertEqual(
+            result.text,
+            "не работает нихуя приложение я скачал виспер и один и другой протестил и пиздец чекни логи посмоти в чем проблема как будто вообще не реагирует такде "
+        )
+        XCTAssertEqual(result.targetLayoutSide, .secondary)
+    }
+
+    func testLog24ColloquialSlangAndSingleTypoRescue() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        XCTAssertEqual(LayoutMapper.shared.convert("nfrlt", smart: true, source: .hotkey), "такде")
+        XCTAssertEqual(LayoutMapper.shared.convert("cjhzy", smart: true, source: .hotkey), "сорян")
+        XCTAssertEqual(LayoutMapper.shared.convert("dbcgth", smart: true, source: .hotkey), "виспер")
+        XCTAssertEqual(LayoutMapper.shared.convert("xtryb", smart: true, source: .hotkey), "чекни")
+        XCTAssertEqual(LayoutMapper.shared.convert("rjhjx", smart: true, source: .hotkey), "короч")
+        XCTAssertEqual(LayoutMapper.shared.convert("gjcvjnb", smart: true, source: .hotkey), "посмоти")
+    }
+
+    func testLog25TargetLayoutSideFollowsConvertedDirection() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        // Mixed 50/50 EN->RU must switch to secondary (Russian)
+        let mixedEnToRu = LayoutMapper.shared.convertDetailed("Привет, ghbdtn!", smart: true, source: .hotkey)
+        XCTAssertEqual(mixedEnToRu.text, "Привет, привет!")
+        XCTAssertEqual(mixedEnToRu.targetLayoutSide, .secondary)
+
+        // Russian prefix + mistyped EN tail must ALSO switch to secondary (Russian)
+        let longRuPrefix = LayoutMapper.shared.convertDetailed("привет как дела ghj,ktvf", smart: true, source: .hotkey)
+        XCTAssertEqual(longRuPrefix.text, "привет как дела проблема")
+        XCTAssertEqual(longRuPrefix.targetLayoutSide, .secondary)
+
+        // Reverse RU->EN in English/Russian mixed text must switch to primary (ABC)
+        let ruToEn = LayoutMapper.shared.convertDetailed("hello руддщ", smart: true, source: .hotkey)
+        XCTAssertEqual(ruToEn.text, "hello hello")
+        XCTAssertEqual(ruToEn.targetLayoutSide, .primary)
+
+        // Unchanged text must not switch
+        let unchanged = LayoutMapper.shared.convertDetailed("привет мир", smart: true, source: .hotkey)
+        XCTAssertFalse(unchanged.changed)
+        XCTAssertNil(unchanged.targetLayoutSide)
+
+        // Basic mode reports nil dominantSourceScript AND sets targetLayoutSide
+        let basicEnToRu = LayoutMapper.shared.convertDetailed("ghbdtn", smart: false, source: .hotkey)
+        XCTAssertNil(basicEnToRu.dominantSourceScript)
+        XCTAssertEqual(basicEnToRu.targetLayoutSide, .secondary)
+    }
+
+    func testLog26TechProtocolsAndNamesUntouchedInRussianProse() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "Я проверил https json mcp git xcode github retyper whisper gemini в проекте"
+        XCTAssertEqual(LayoutMapper.shared.convert(input, smart: true, source: .hotkey), input)
+    }
+
+    func testLog27BackslashAnsiYoAndProtectedEscapes() {
+        // Explicit ANSI snapshot where '\' maps to 'ё'
+        var aToB = LayoutMapper.shared.aToBMap
+        var bToA = LayoutMapper.shared.bToAMap
+        aToB["\\"] = "ё"
+        bToA["ё"] = "\\"
+        let snapshot = LayoutMapper.ConversionSnapshot(
+            aToB: aToB,
+            bToA: bToA,
+            languageA: "en",
+            languageB: "ru",
+            smart: true,
+            tieBreakAToB: true
+        )
+
+        XCTAssertEqual(LayoutMapper.convertDetailed("dc\\", using: snapshot).text, "всё")
+        XCTAssertEqual(LayoutMapper.convertDetailed("C:\\Users\\name", using: snapshot).text, "C:\\Users\\name")
+        XCTAssertEqual(LayoutMapper.convertDetailed("\\n", using: snapshot).text, "\\n")
+        XCTAssertEqual(LayoutMapper.convertDetailed("true\\false", using: snapshot).text, "true\\false")
+    }
 }

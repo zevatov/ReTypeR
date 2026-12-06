@@ -15,8 +15,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         _ = AppLogger.shared
 
-        // Build initial keyboard layout mapping
+        // Build initial keyboard layout mapping and warm up frequency/bigram caches
         PreferencesManager.shared.updateMapping()
+        if !AppLogger.isRunningTests {
+            DispatchQueue.global(qos: .utility).async {
+                SmartScorer.shared.prewarm()
+            }
+        }
         
         // Setup status item in system menu bar
         setupStatusItem()
@@ -32,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else {
                 // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1"
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
                 }

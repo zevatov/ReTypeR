@@ -96,6 +96,9 @@ class TextService {
     /// Monotonic token used to cancel stale pasteboard polling loops or
     /// delayed restores when a newer clipboard operation begins.
     private var clipboardSessionToken: UInt64 = 0
+    /// PIDs for which we already attempted lazy AX tree activation
+    /// (`AXManualAccessibility` / `AXEnhancedUserInterface`).
+    private var axActivationAttemptedPIDs: Set<pid_t> = []
 
     // MARK: - Pure Decision Helpers (unit-testable)
 
@@ -397,9 +400,37 @@ class TextService {
         applyMessagingTimeout(to: appElement)
         var focused: CFTypeRef?
         let focusedResult = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused)
-        guard focusedResult == .success, let focusedElement = focused else { return nil }
-        let resolvedElement = focusedElement as! AXUIElement
-        applyMessagingTimeout(to: resolvedElement)
+        var resolvedElement: AXUIElement? = (focusedResult == .success) ? (focused as! AXUIElement) : nil
+
+        // Chromium/Electron and Firefox keep deep web/composer controls hidden
+        // from AX until `AXManualAccessibility` / `AXEnhancedUserInterface` is enabled.
+        // Only request this lazily on nil or opaque container focus, once per PID.
+        let role = resolvedElement.flatMap {
+            applyMessagingTimeout(to: $0)
+            return getAXStringAttribute($0, attribute: kAXRoleAttribute as CFString)
+        }
+        if resolvedElement == nil || role == "AXWindow" || role == "AXApplication" {
+            var pid: pid_t = 0
+            if AXUIElementGetPid(appElement, &pid) == .success,
+               pid > 0,
+               !axActivationAttemptedPIDs.contains(pid) {
+                axActivationAttemptedPIDs.insert(pid)
+                let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+                let attrName = bundleID.contains("firefox") ? "AXEnhancedUserInterface" : "AXManualAccessibility"
+                let err = AXUIElementSetAttributeValue(appElement, attrName as CFString, kCFBooleanTrue)
+                if err == .success {
+                    var retried: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &retried) == .success,
+                       let retriedElement = retried {
+                        resolvedElement = (retriedElement as! AXUIElement)
+                    }
+                }
+            }
+        }
+
+        if let resolvedElement {
+            applyMessagingTimeout(to: resolvedElement)
+        }
         return resolvedElement
     }
 

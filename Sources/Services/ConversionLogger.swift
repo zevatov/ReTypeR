@@ -31,8 +31,7 @@ final class ConversionLogger {
         usedAutoSelectAll: Bool = false,
         latencyMs: Int? = nil
     ) {
-        // Privacy-first (S-03/REL-4): the log is opt-in and disabled by
-        // default — neither rotation nor writing may run while it is off.
+        // Stored locally only (user toggle in Settings; enabled by default).
         guard PreferencesManager.shared.isConversionLogEnabled else { return }
 
         let now = Date()

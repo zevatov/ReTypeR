@@ -34,7 +34,7 @@ struct SettingsView: View {
                         Text("ReTypeR")
                             .font(.system(size: 18, weight: .bold))
                         HStack(spacing: 6) {
-                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1")")
+                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2")")
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
 
@@ -171,7 +171,7 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Основная раскладка (A):")
                                     .font(.system(size: 12, weight: .medium))
-                                Text("По умолчанию Русская")
+                                Text("По умолчанию English (ABC)")
                                     .font(.system(size: 10))
                                     .foregroundColor(.secondary)
                             }
@@ -198,7 +198,7 @@ struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Вторичная раскладка (B):")
                                     .font(.system(size: 12, weight: .medium))
-                                Text("По умолчанию English")
+                                Text("По умолчанию Русская")
                                     .font(.system(size: 10))
                                     .foregroundColor(.secondary)
                             }
@@ -456,7 +456,7 @@ struct SettingsView: View {
                             Toggle("Вести журнал конвертаций", isOn: $prefs.isConversionLogEnabled)
                                 .toggleStyle(.checkbox)
                                 .font(.system(size: 12))
-                            Text("Журнал хранится локально в ~/Library/Application Support/ReTypeR/conversion_log.jsonl. Выключен по умолчанию.")
+                            Text("Журнал хранится локально в ~/Library/Application Support/ReTypeR/conversion_log.jsonl. Включён по умолчанию.")
                                 .font(.system(size: 10))
                                 .foregroundColor(.secondary)
                                 .padding(.leading, 18)

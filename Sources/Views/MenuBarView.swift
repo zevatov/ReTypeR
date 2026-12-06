@@ -65,7 +65,7 @@ struct MenuBarView: View {
                     HStack(spacing: 4) {
                         Text("ReTypeR")
                             .font(.system(size: 14, weight: .bold))
-                        Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.1")")
+                        Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2")")
                             .font(.system(size: 10))
                             .foregroundColor(.secondary)
                     }

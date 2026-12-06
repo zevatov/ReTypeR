@@ -168,7 +168,14 @@ class LayoutMapper {
     ) -> ConversionResult {
         guard snapshot.smart else {
             let basic = convertBasic(text, aToB: snapshot.aToB, bToA: snapshot.bToA, tieBreakAToB: snapshot.tieBreakAToB)
-            return ConversionResult(text: basic, dominantSourceScript: nil, changed: basic != text)
+            let changed = basic.text != text
+            let side: TargetLayoutSide? = changed ? (basic.usedAToB ? .secondary : .primary) : nil
+            return ConversionResult(
+                text: basic.text,
+                dominantSourceScript: nil,
+                targetLayoutSide: side,
+                changed: changed
+            )
         }
         return SmartScorer.shared.convert(
             text,
@@ -197,22 +204,15 @@ class LayoutMapper {
         aToB: [Character: Character],
         bToA: [Character: Character],
         tieBreakAToB: Bool
-    ) -> String {
+    ) -> (text: String, usedAToB: Bool) {
         let countA = text.filter { aToB.keys.contains($0) }.count
         let countB = text.filter { bToA.keys.contains($0) }.count
 
-        if countA != countB {
-            if countA > countB {
-                return String(text.map { aToB[$0] ?? $0 })
-            } else {
-                return String(text.map { bToA[$0] ?? $0 })
-            }
+        let useAToB = (countA != countB) ? (countA > countB) : tieBreakAToB
+        if useAToB {
+            return (String(text.map { aToB[$0] ?? $0 }), true)
         } else {
-            if tieBreakAToB {
-                return String(text.map { aToB[$0] ?? $0 })
-            } else {
-                return String(text.map { bToA[$0] ?? $0 })
-            }
+            return (String(text.map { bToA[$0] ?? $0 }), false)
         }
     }
     
@@ -250,15 +250,82 @@ class LayoutMapper {
         return false
     }
     
+    func currentKeyboardLayoutID() -> String? {
+        guard let currentSource = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
+            return nil
+        }
+        return getLayoutID(for: currentSource)
+    }
+
     func switchToLayout(id: String) {
-        let filter: [CFString: Any] = [
+        let apply = { [weak self] in
+            guard let self = self else { return }
+            self.refreshAvailableLayouts()
+            let targetSource = self.resolveSelectableLayout(for: id)
+            guard let source = targetSource else {
+                AppLogger.shared.logPipeline(
+                    stage: "switchLayout",
+                    code: "source_not_found",
+                    action: "aborted",
+                    reason: "target=\(id)"
+                )
+                return
+            }
+
+            let resolvedID = self.getLayoutID(for: source) ?? id
+            let beforeID = self.currentKeyboardLayoutID() ?? "nil"
+            let status = TISSelectInputSource(source)
+            let immediateAfterID = self.currentKeyboardLayoutID() ?? "nil"
+
+            AppLogger.shared.logPipeline(
+                stage: "switchLayout",
+                action: status == noErr ? "selected" : "error",
+                reason: "target=\(resolvedID) before=\(beforeID) after=\(immediateAfterID) status=\(status)"
+            )
+
+            // Retry once if macOS TSM deferred or overrode the switch while
+            // modifiers or synthetic Cmd+V were unwinding.
+            if immediateAfterID != resolvedID {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) { [weak self] in
+                    guard let self = self else { return }
+                    let retryCurrent = self.currentKeyboardLayoutID() ?? "nil"
+                    guard retryCurrent != resolvedID else { return }
+                    let retryStatus = TISSelectInputSource(source)
+                    let retryAfter = self.currentKeyboardLayoutID() ?? "nil"
+                    AppLogger.shared.logPipeline(
+                        stage: "switchLayout",
+                        code: "retry",
+                        action: retryAfter == resolvedID ? "recovered" : "mismatch",
+                        reason: "target=\(resolvedID) before=\(retryCurrent) after=\(retryAfter) status=\(retryStatus)"
+                    )
+                }
+            }
+        }
+
+        if Thread.isMainThread {
+            apply()
+        } else {
+            DispatchQueue.main.async(execute: apply)
+        }
+    }
+
+    private func resolveSelectableLayout(for id: String) -> TISInputSource? {
+        let exactSelectableFilter: [CFString: Any] = [
+            kTISPropertyInputSourceID: id as CFString,
+            kTISPropertyInputSourceIsSelectCapable: true as CFBoolean
+        ]
+        if let list = TISCreateInputSourceList(exactSelectableFilter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
+           let source = list.first {
+            return source
+        }
+        let exactFilter: [CFString: Any] = [
             kTISPropertyInputSourceID: id as CFString
         ]
-        guard let list = TISCreateInputSourceList(filter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
-              let source = list.first else {
-            return
+        if let list = TISCreateInputSourceList(exactFilter as CFDictionary, false)?.takeRetainedValue() as? [TISInputSource],
+           let source = list.first {
+            return source
         }
-        TISSelectInputSource(source)
+        return findLayout(for: id)
     }
     
     /// US ABC ↔ Mac Russian (ЙЦУКЕН), lower + upper. Digits and identical

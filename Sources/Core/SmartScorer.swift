@@ -152,12 +152,20 @@ final class BigramLanguageModel {
     }
 }
 
+/// Which configured layout the system should switch to after conversion completes.
+enum TargetLayoutSide: Equatable {
+    case primary
+    case secondary
+}
+
 /// Result of a smart conversion (v1.3 §1.8). The scorer owns the layout
 /// decision; ConversionEngine only executes it.
 struct ConversionResult {
     let text: String
     /// Dominant script of the SOURCE text by weighted vote (§1.2).
     let dominantSourceScript: Script?
+    /// Preferred target layout based on where converted tokens moved.
+    let targetLayoutSide: TargetLayoutSide?
     let changed: Bool
 }
 
@@ -204,6 +212,17 @@ final class SmartScorer {
         }
     }
 
+    /// Preloads frequency dictionaries, char-bigram tables, and the system
+    /// spellchecker probe off the hotkey critical path so the first conversion
+    /// has zero cold-start latency.
+    func prewarm() {
+        _ = frequencyStore.rank(of: "я", language: "ru")
+        _ = frequencyStore.rank(of: "a", language: "en")
+        _ = Self.ruBigramModel
+        _ = Self.enBigramModel
+        _ = spellCheckerWorks()
+    }
+
     /// Undecided-case tie-breaker (v1.3 §1.1.2): when neither the frequency
     /// lists nor the spellchecker can validate a token in either language,
     /// the char-bigram profile decides whether the CANDIDATE is plausible
@@ -234,6 +253,29 @@ final class SmartScorer {
     /// (like «проверимж» → «ghjdthbv;») bypass the plausibility guard.
     private static let punctuationPairCyrillicChars: Set<Character> = ["х", "ъ", "ж", "э", "б", "ю", "ё"]
     private static let cyrillicVowels: Set<Character> = ["а", "е", "ё", "и", "о", "у", "ы", "э", "ю", "я"]
+    private static let englishVowels: Set<Character> = ["a", "e", "i", "o", "u", "y", "A", "E", "I", "O", "U", "Y"]
+    private static let ruAlphabetChars = Array("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
+    private static let enAlphabetChars = Array("abcdefghijklmnopqrstuvwxyz")
+
+    private static func hasEnglishVowels(_ text: String) -> Bool {
+        text.contains { englishVowels.contains($0) }
+    }
+
+    /// Rejects Cyrillic forms that violate Russian word-initial phonotactics
+    /// or contain impossible internal hard-sign clusters (keeps trailing «ъ»
+    /// alone untouched so shifted-bracket layout pairs like «ghjdthbv]» → «проверимъ» work).
+    private static func hasImpossibleCyrillicStartOrCluster(_ lower: String) -> Bool {
+        if lower.hasPrefix("ь") || lower.hasPrefix("ъ") || lower.hasPrefix("ы") {
+            return true
+        }
+        if lower.contains("ьъ") || lower.contains("ъъ") || lower.contains("вьп") {
+            return true
+        }
+        for (a, b) in zip(lower, lower.dropFirst()) where a == "ъ" {
+            if !"еёюя".contains(b) { return true }
+        }
+        return false
+    }
 
     /// Known file extensions protected from accidental layout conversion
     /// (e.g. `README.md`, `SECURITY.md`, `CHANGELOG.md,`, `Package.swift`).
@@ -263,27 +305,91 @@ final class SmartScorer {
         return false
     }
 
+    private func hasSingleTypoNeighbor(of word: String, language: String, maxRank: Int) -> Bool {
+        let lower = word.lowercased()
+        guard lower.count >= 4, lower.count <= 14, lower.allSatisfy({ $0.isLetter }) else {
+            return false
+        }
+        let alphabet: [Character]
+        switch language {
+        case "ru": alphabet = Self.ruAlphabetChars
+        case "en": alphabet = Self.enAlphabetChars
+        default: return false
+        }
+
+        let chars = Array(lower)
+        // 1. Single-character deletion (e.g. «посмоти» <- «посмотри»).
+        for i in chars.indices {
+            var mutant = chars
+            mutant.remove(at: i)
+            if let r = frequencyStore.rank(of: String(mutant), language: language), r <= maxRank {
+                return true
+            }
+        }
+        // 2. Adjacent transposition.
+        for i in 0..<(chars.count - 1) where chars[i] != chars[i + 1] {
+            var mutant = chars
+            mutant.swapAt(i, i + 1)
+            if let r = frequencyStore.rank(of: String(mutant), language: language), r <= maxRank {
+                return true
+            }
+        }
+        // 3. Single-character substitution (e.g. «такде» -> «также»).
+        for i in chars.indices {
+            let origChar = chars[i]
+            var mutant = chars
+            for sub in alphabet where sub != origChar {
+                mutant[i] = sub
+                if let r = frequencyStore.rank(of: String(mutant), language: language), r <= maxRank {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     private func bigramTieBreakAccepts(candidate: String, original: String, language: String) -> String? {
         // Mixed-script tokens never convert: their candidate is garbage in
         // either direction (§1.5).
         guard Self.scriptOf(candidate) != nil else { return nil }
         guard letterRunCount(of: candidate) == 1 else { return nil }
         let candLetterCount = candidate.filter { $0.isLetter }.count
-        guard candLetterCount >= 5 else { return nil }
+        guard candLetterCount >= 4 else { return nil }
+        if language == "ru" && Self.hasImpossibleCyrillicStartOrCluster(candidate.lowercased()) {
+            return nil
+        }
         guard let originalLanguage = Self.oppositeLanguage(of: language),
               let candidateAvg = bigramScore(word: candidate, language: language),
               let originalAvg = bigramScore(word: original, language: originalLanguage) else { return nil }
 
         let diff = candidateAvg - originalAvg
-        let acceptsStandard = candLetterCount >= 6 && candidateAvg >= -3.5 && diff > 1.5
-        let acceptsFiveLetterStrong = candLetterCount == 5 && candidateAvg >= -2.9 && diff > 2.2
+        let acceptsStandard = candLetterCount >= 6 && (
+            (candidateAvg >= -3.5 && diff > 1.5) ||
+            (candidateAvg >= -2.95 && originalAvg < -3.9 && diff >= 1.25)
+        )
+        let acceptsFiveLetterStrong = candLetterCount == 5 && (
+            (candidateAvg >= -2.9 && diff > 2.2) ||
+            (candidateAvg >= -3.1 && diff >= 3.0)
+        )
         let acceptsLongCompound = candLetterCount >= 7 && candidateAvg >= -3.2 && originalAvg < -3.6 && diff >= 1.0
-        guard acceptsStandard || acceptsFiveLetterStrong || acceptsLongCompound else { return nil }
+
+        let candLetters = candidate.filter { $0.isLetter }
+        let isCandAllUpper = !candLetters.isEmpty && candLetters.allSatisfy { $0.isUppercase }
+        let acceptsSingleTypo = !isCandAllUpper
+            && candLetterCount >= 4
+            && letterRunCount(of: original) == 1
+            && candidateAvg >= -3.5
+            && diff >= -0.30
+            && hasSingleTypoNeighbor(of: candidate.lowercased(), language: language, maxRank: 3_000)
+            && !hasSingleTypoNeighbor(of: original.lowercased(), language: originalLanguage, maxRank: 10_000)
+
+        guard acceptsStandard || acceptsFiveLetterStrong || acceptsLongCompound || acceptsSingleTypo else { return nil }
 
         // Class F extension: when the wholesale conversion fused two known
         // words (layout punctuation like «.»→«ю» swallows separators),
         // emit them SEPARATED instead of one glued blob.
-        if let separated = splitIntoTwoKnownWords(candidate, language: language) {
+        if (acceptsStandard || acceptsFiveLetterStrong || acceptsLongCompound),
+           let separated = splitIntoTwoKnownWords(candidate, language: language) {
             return separated
         }
 
@@ -342,6 +448,7 @@ final class SmartScorer {
         candidateLanguage: String,
         originalLanguage: String,
         hasConvertedNeighborEvidence: Bool,
+        hasStrongTargetAnchor: Bool = false,
         isWholeTextAllCaps: Bool = false
     ) -> Bool {
         let candLetterCount = candidate.filter { $0.isLetter }.count
@@ -361,10 +468,14 @@ final class SmartScorer {
         guard candLetterCount >= 3 || allowsTwoLetterPunctuationCandidate else { return false }
 
         // Russian words of >= 3 letters resolved via undecided vote must contain
-        // at least one vowel (blocks consonantal garbage like «знзд», «ФФВ», «ВВЗ», «ЬСЗ»).
+        // at least one vowel and obey word-initial / hard-sign phonotactics
+        // (blocks consonantal garbage and tokens like «ыкс», «ьсз», «вьп»).
         if candidateLanguage == "ru" && candLetterCount >= 3 {
             let lowerCand = candidate.lowercased()
             if !lowerCand.contains(where: { Self.cyrillicVowels.contains($0) }) {
+                return false
+            }
+            if Self.hasImpossibleCyrillicStartOrCluster(lowerCand) {
                 return false
             }
         }
@@ -411,6 +522,22 @@ final class SmartScorer {
                     // Neighbors actually converted in this direction: allow slight
                     // bigram ties (e.g. «xtryb» vs «чекни»), reject garbage.
                     if candAvg < -3.5 || candAvg < origAvg - 1.5 { return false }
+                } else if hasStrongTargetAnchor {
+                    // Surrounded by valid target-language words with zero kept source
+                    // neighbors: rescue unpronounceable no-vowel EN->RU typos (e.g.
+                    // «nfrlt» → «такде») and near-tie candidates while rejecting names
+                    // like «retyper» (-0.71) or «github» (-0.48).
+                    let isUnpronounceableNoVowelEN =
+                        originalLanguage == "en" &&
+                        candLetterCount >= 5 &&
+                        !isWholeTextAllCaps &&
+                        !origLettersForTwoLetter.allSatisfy({ $0.isUppercase }) &&
+                        !Self.hasEnglishVowels(original)
+                    if isUnpronounceableNoVowelEN {
+                        if candAvg < -3.5 { return false }
+                    } else if candAvg < -3.5 || candAvg < origAvg - 0.30 {
+                        return false
+                    }
                 } else if candAvg < origAvg {
                     return false
                 }
@@ -545,6 +672,26 @@ final class SmartScorer {
     /// context and must survive conversion (v1.3 §1.1 / T-C-A1: «ghbdtn kb gb bp»
     /// → «привет kb gb bp»). Their layout-shifted forms («ли», «из») must not win.
     private let enUnitAbbreviations: Set<String> = ["kb", "mb", "gb", "tb", "pb", "kib", "mib", "gib", "tib", "bp", "bb"]
+    /// Ubiquitous technical protocols/formats/tools without Russian collisions:
+    /// keeps tokens like «https» / «json» / «dmg» safe inside Russian prose
+    /// and lets RU-layout mistypings like «вьп» → «dmg» resolve cleanly.
+    private let enTechWords: Set<String> = [
+        "http", "https", "json", "yaml", "yml", "toml", "html", "css", "scss",
+        "tsx", "jsx", "mcp", "cli", "sdk", "api", "sql", "ssh", "ssl", "git",
+        "npm", "pip", "brew", "xcode", "dmg", "pdf", "png", "svg", "xml",
+        "ocr", "llm", "gpt", "tts", "stt", "asr"
+    ]
+    /// Everyday colloquial / IT Russian words missing from OpenSubtitles 2018
+    /// and Apple's Russian spellchecker (weakValid trust).
+    private let ruColloquialWords: Set<String> = [
+        "кароч", "короч", "чекни", "виспер", "сорян", "кст", "лан", "ваще",
+        "промпт", "промпта", "промпту", "промпты", "промптов",
+        "скрин", "скрины", "синга", "ретайпер", "мтовик",
+        "антигравити", "обсидиан", "обсидиане", "гитхаб", "гитхабе",
+        "телеграм", "телеграме", "телега", "телеге",
+        "нейронка", "нейронки", "нейронку",
+        "икскод", "дебаг", "рефактор", "хоткей", "хоткеи", "клава", "клаве"
+    ]
     /// Short Latin abbreviations used in bilingual/technical prose (e.g. «vs»)
     /// that require local active EN→RU conversion evidence to convert («мы»).
     private let enContextProtectedShortWords: Set<String> = ["vs"]
@@ -746,6 +893,7 @@ final class SmartScorer {
             var runCount = 0
             var wasConverted = false
             var convertedDirectionAToB: Bool?
+            var keptIsA: Bool?
             var isMixedScript = false
             var isSingleLetterCandidate = false
             var isAmbiguousToken = false
@@ -897,7 +1045,7 @@ final class SmartScorer {
 
             if originalTrust == .strongValid {
                 // Original text is certainly a word — never touch it (weight 3.0).
-                items.append(Pending(output: segment, original: segment, runCount: runs, isMixedScript: mixedScript))
+                items.append(Pending(output: segment, original: segment, runCount: runs, keptIsA: originalIsA, isMixedScript: mixedScript))
                 addEvidence(toA: originalIsA, weight: 3.0, kept: true)
                 continue
             }
@@ -916,7 +1064,7 @@ final class SmartScorer {
                     letterRunCount(of: candidate) >= 2 &&
                     candidate.contains(where: { $0 == "," || $0 == ";" || $0 == "." || $0 == ":" })
                 if fragmentedByInternalPunctuation {
-                    items.append(Pending(output: segment, original: segment, runCount: runs, isMixedScript: mixedScript))
+                    items.append(Pending(output: segment, original: segment, runCount: runs, keptIsA: originalIsA, isMixedScript: mixedScript))
                     addEvidence(toA: originalIsA, weight: 1.5, kept: true)
                 } else if unbalancedBracketArtifact {
                     items.append(Pending(
@@ -961,7 +1109,7 @@ final class SmartScorer {
                 addEvidence(toA: originalIsA, weight: 3.0, kept: false)
             case (.weakValid, _):
                 // Original passed the spellchecker (len>=4) — keep (weight 1.5).
-                items.append(Pending(output: segment, original: segment, runCount: runs, isMixedScript: mixedScript))
+                items.append(Pending(output: segment, original: segment, runCount: runs, keptIsA: originalIsA, isMixedScript: mixedScript))
                 addEvidence(toA: originalIsA, weight: 1.5, kept: true)
             default:
                 // Both invalid (or short pair): context vote decides (§1.2/§1.4).
@@ -1014,6 +1162,32 @@ final class SmartScorer {
                 if !items[j].isWhitespace {
                     steps += 1
                     if items[j].wasConverted && items[j].convertedDirectionAToB == directionIsAToB {
+                        return true
+                    }
+                }
+                j += 1
+            }
+            return false
+        }
+
+        func hasLocalKeptNeighbor(at index: Int, isSideA: Bool, radius: Int = 3) -> Bool {
+            var steps = 0
+            var j = index - 1
+            while j >= 0 && steps < radius {
+                if !items[j].isWhitespace {
+                    steps += 1
+                    if items[j].keptIsA == isSideA {
+                        return true
+                    }
+                }
+                j -= 1
+            }
+            steps = 0
+            j = index + 1
+            while j < items.count && steps < radius {
+                if !items[j].isWhitespace {
+                    steps += 1
+                    if items[j].keptIsA == isSideA {
                         return true
                     }
                 }
@@ -1154,12 +1328,23 @@ final class SmartScorer {
                         directionIsAToB: convertAToB,
                         radius: 3
                     )
+                    let targetSideIsA = !convertAToB
+                    let sourceSideIsA = convertAToB
+                    let targetEvidence = convertAToB ? targetBEvidence : targetAEvidence
+                    let sourceKept = convertAToB ? keptA : keptB
+                    let strongTargetMajority =
+                        (targetEvidence >= 6.0 && sourceKept == 0) ||
+                        (targetEvidence >= max(9.0, sourceKept * 3.0))
+                    let hasValidTargetNeighbor = hasLocalKeptNeighbor(at: i, isSideA: targetSideIsA, radius: 3)
+                    let hasValidSourceNeighbor = hasLocalKeptNeighbor(at: i, isSideA: sourceSideIsA, radius: 3)
+                    let hasStrongTargetAnchor = strongTargetMajority && hasValidTargetNeighbor && !hasValidSourceNeighbor
                     guard voteCandidatePlausible(
                         candidate: items[i].candidate,
                         original: items[i].original,
                         candidateLanguage: candidateLanguage,
                         originalLanguage: originalLanguage,
                         hasConvertedNeighborEvidence: hasConvertedNeighborEvidence,
+                        hasStrongTargetAnchor: hasStrongTargetAnchor,
                         isWholeTextAllCaps: isWholeTextAllCaps
                     ) else { continue }
                     items[i].output = items[i].candidate
@@ -1178,6 +1363,42 @@ final class SmartScorer {
             ? Self.script(forLanguage: languageA)
             : Self.script(forLanguage: languageB)
 
+        // Preferred system keyboard layout AFTER conversion: follow the target
+        // language of the actually converted tokens, not the unchanged prefix.
+        let targetLayoutSide: TargetLayoutSide?
+        if changed {
+            var convertedToBLetters = 0
+            var convertedToALetters = 0
+            for item in items where item.wasConverted {
+                let letterWeight = max(1, item.original.filter { $0.isLetter }.count)
+                if item.convertedDirectionAToB == true {
+                    convertedToBLetters += letterWeight
+                } else if item.convertedDirectionAToB == false {
+                    convertedToALetters += letterWeight
+                }
+            }
+            let totalConvertedLetters = convertedToBLetters + convertedToALetters
+            if totalConvertedLetters == 0 {
+                targetLayoutSide = nil
+            } else if convertedToBLetters > 0 && convertedToALetters == 0 {
+                targetLayoutSide = .secondary
+            } else if convertedToALetters > 0 && convertedToBLetters == 0 {
+                targetLayoutSide = .primary
+            } else {
+                let toBShare = Double(convertedToBLetters) / Double(totalConvertedLetters)
+                let toAShare = Double(convertedToALetters) / Double(totalConvertedLetters)
+                if toBShare >= 0.65 {
+                    targetLayoutSide = .secondary
+                } else if toAShare >= 0.65 {
+                    targetLayoutSide = .primary
+                } else {
+                    targetLayoutSide = nil
+                }
+            }
+        } else {
+            targetLayoutSide = nil
+        }
+
         // Class B: maintain direction memory. Empty result resets it.
         // A-02/FUN-5: writes go through the locked helpers.
         if undecidedTokens.isEmpty && !hasConverted {
@@ -1191,6 +1412,7 @@ final class SmartScorer {
         return ConversionResult(
             text: items.map { $0.output }.joined(),
             dominantSourceScript: dominantScript,
+            targetLayoutSide: targetLayoutSide,
             changed: changed
         )
     }
@@ -1256,8 +1478,29 @@ final class SmartScorer {
 
         // Code identifiers, math and curly braces.
         let shiftedCyrillicKeys: Set<Character> = ["<", ">", "{", "}", "[", "]", ";", "'", ":", "\"", "~", ",", "."]
-        let strictCodeMarkers: Set<Character> = ["_", "$", "\\", "|", "&", "=", "%", "#", "^"]
+        let strictCodeMarkers: Set<Character> = ["_", "$", "|", "&", "=", "%", "#", "^"]
         if token.contains(where: { strictCodeMarkers.contains($0) }) { return true }
+
+        // Backslash is used as «ё» on Apple ANSI keyboards (`dc\` → `всё`),
+        // but must stay protected in escapes (`\n`), Windows paths (`C:\...`),
+        // or multi-backslash code tokens.
+        if token.contains("\\") {
+            let backslashCount = token.filter { $0 == "\\" }.count
+            let validAnsiYoShape =
+                backslashCount == 1 &&
+                !token.hasPrefix("\\") &&
+                !token.contains(":\\") &&
+                token.contains(where: { $0.isLetter }) &&
+                !token.contains(where: { $0.isNumber }) &&
+                token.allSatisfy { $0.isLetter || shiftedCyrillicKeys.contains($0) || $0 == "\\" }
+            guard validAnsiYoShape else { return true }
+            let slashParts = token.split(separator: "\\")
+            if slashParts.count == 2,
+               classifyToken(String(slashParts[0]), language: "en") != .invalid,
+               classifyToken(String(slashParts[1]), language: "en") != .invalid {
+                return true
+            }
+        }
 
         // If the token contains <, >, {, }:
         if token.contains(where: { $0 == "<" || $0 == ">" || $0 == "{" || $0 == "}" }) {
@@ -1398,7 +1641,8 @@ final class SmartScorer {
         // Level 1: explicit whitelists — strong trust.
         if language == "ru" && ruFunctionWords.contains(lower) { return .strongValid }
         if language == "en" && enFunctionWords.contains(lower) { return .strongValid }
-        if language == "en" && (enUnitAbbreviations.contains(lower) || enContextProtectedShortWords.contains(lower)) { return .strongValid }
+        if language == "en" && (enUnitAbbreviations.contains(lower) || enTechWords.contains(lower) || enContextProtectedShortWords.contains(lower)) { return .strongValid }
+        if language == "ru" && ruColloquialWords.contains(lower) { return .weakValid }
 
         if word.count == 1 {
             switch language {

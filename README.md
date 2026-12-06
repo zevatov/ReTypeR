@@ -6,9 +6,9 @@
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B%20(Sequoia)-black?style=for-the-badge&logo=apple&logoColor=white)](https://apple.com/macos)
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org)
-[![Tests Passing](https://img.shields.io/badge/Tests-78%2F78%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-83%2F83%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.4.1-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
+[![Release](https://img.shields.io/badge/Release-v1.4.2-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
 
 <br/>
 
@@ -16,7 +16,7 @@
 
 <br/>
 
-[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v141) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
+[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v142) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
 
 </div>
 
@@ -50,7 +50,7 @@
 
 ---
 
-## Возможности v1.4.1
+## Возможности v1.4.2
 
 ### Умная конвертация раскладок (классы A–H)
 
@@ -65,6 +65,7 @@
 - **Разрешение коллизий коротких слов**: `tot` → `еще`, `bp` → `из`, `pf` → `за`, `lf` → `да`, `ye` → `ну` с контекстным голосованием для сохранения английских фраз (`a tot was playing`, `a cup of tea`).
 - **Слипшиеся слова**: разделение двух известных слов, когда разрез однозначен.
 - **Гистерезис направления и безопасный дефолт**: исключает осцилляции, не трогает URL, e-mail, пути и код (включая API-токены `sk-`, `ghp_`, `Bearer`).
+- **Умное переключение раскладки после конвертации (v1.4.2)**: раскладка переключается в целевой язык фактически исправленных слов даже в смешанных фразах с `⌘A`, с поддержкой 1-typo/сленг-слов, технических протоколов (`https`, `json`, `mcp`) и ANSI `\` → `ё`.
 - **Стабильный статус-бар на всех мониторах**: нативное отображение SF Symbol в темной и светлой теме, корректное позиционирование без перекрытия системными часами macOS Sequoia.
 
 ---
@@ -130,7 +131,7 @@ ReTypeR обрабатывает все данные локально: ниче�
 - `conversion_log.jsonl` — журнал конвертаций;
 - история последних 50 конвертаций — доступна в интерфейсе приложения.
 
-**Отключение истории**: тумблер **«Сохранять историю конвертаций»** в настройках ReTypeR. Ведение журнала выключено по умолчанию; в настройках также доступна кнопка полной очистки.
+**Отключение истории**: тумблеры **«Сохранять историю последних конвертаций»** и **«Вести журнал конвертаций»** в настройках ReTypeR (включены по умолчанию; в настройках также доступна кнопка полной очистки).
 
 Полная модель угроз и границы доверия — [`SECURITY.md`](SECURITY.md).
 

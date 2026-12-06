@@ -163,13 +163,13 @@ class ConversionEngine {
                         onCommitted: { [weak self] usedPaste in
                             guard let self = self else { return }
 
-                            // 4. Switch layout if setting is enabled (v1.3 §1.8 Class H):
-                            // target = layout OPPOSITE to the dominant source script;
-                            // no-switch when changed == false or mixed input.
+                            // 4. Switch layout if setting is enabled: target = layout
+                            // into which the converted tokens moved (ignores unchanged
+                            // context text in the opposite script).
                             if PreferencesManager.shared.switchLayoutAfterConversion,
                                let targetLayoutID = self.targetLayoutID(for: text, result: result) {
                                 if usedPaste {
-                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
                                         LayoutMapper.shared.switchToLayout(id: targetLayoutID)
                                     }
                                 } else {
@@ -205,42 +205,19 @@ class ConversionEngine {
         }
     }
 
-    /// Class H (v1.3 §1.8): resolves the post-conversion system layout from the
-    /// scorer's decision. Returns nil when switching must NOT happen:
-    /// - `dominantSourceScript == nil` (basic mode / no recognizable script), or
-    /// - mixed input: both latin and cyrillic letter shares exceed 35%.
+    /// Resolves the post-conversion system layout from which language the
+    /// converted tokens moved into (`result.targetLayoutSide`). Returns nil when
+    /// nothing changed, conversion direction was mixed/ambiguous, or both
+    /// configured layouts point to the same source ID.
     private func targetLayoutID(for originalText: String, result: ConversionResult) -> String? {
-        guard let dominantScript = result.dominantSourceScript else { return nil }
-
-        // Mixed-text no-switch rule (§1.8): both shares > 35% → keep layout.
-        if isMixed(originalText, threshold: 0.35) { return nil }
+        guard result.changed, let side = result.targetLayoutSide else { return nil }
 
         let prefs = PreferencesManager.shared
-        guard let primaryScript = SmartScorer.script(forLanguage: LayoutMapper.languageCode(for: prefs.primaryLayoutID)) else {
-            return nil
-        }
-        // Target is OPPOSITE to the dominant source script (where we converted to).
-        let dominantIsPrimary = dominantScript == primaryScript
-        return dominantIsPrimary ? prefs.secondaryLayoutID : prefs.primaryLayoutID
-    }
+        guard prefs.primaryLayoutID != prefs.secondaryLayoutID else { return nil }
 
-    /// True when BOTH latin and cyrillic letter shares of the source exceed
-    /// `threshold` — genuinely mixed content where a layout switch would be
-    /// wrong more often than right (v1.3 §1.8).
-    private func isMixed(_ text: String, threshold: Double) -> Bool {
-        var latin = 0
-        var cyrillic = 0
-        for ch in text where ch.isLetter {
-            switch SmartScorer.script(of: ch) {
-            case .latin: latin += 1
-            case .cyrillic: cyrillic += 1
-            case nil: continue
-            }
+        switch side {
+        case .primary: return prefs.primaryLayoutID
+        case .secondary: return prefs.secondaryLayoutID
         }
-        let total = latin + cyrillic
-        guard total > 0 else { return false }
-        let latinShare = Double(latin) / Double(total)
-        let cyrillicShare = Double(cyrillic) / Double(total)
-        return latinShare > threshold && cyrillicShare > threshold
     }
 }

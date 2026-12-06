@@ -5,16 +5,15 @@ class PreferencesManager: ObservableObject {
     static let shared = PreferencesManager()
     
     @AppStorage("isToastEnabled") var isToastEnabled: Bool = true
-    @AppStorage("autoSelectAllText") var autoSelectAllText: Bool = false
+    @AppStorage("autoSelectAllText") var autoSelectAllText: Bool = true
     @AppStorage("switchLayoutAfterConversion") var switchLayoutAfterConversion: Bool = true
     @AppStorage("isAppEnabled") var isAppEnabled: Bool = true
-    // Privacy-first: history and conversion log are opt-in (S-03/S-04).
-    @AppStorage("isHistoryEnabled") var isHistoryEnabled: Bool = false
-    @AppStorage("isConversionLogEnabled") var isConversionLogEnabled: Bool = false
+    @AppStorage("isHistoryEnabled") var isHistoryEnabled: Bool = true
+    @AppStorage("isConversionLogEnabled") var isConversionLogEnabled: Bool = true
     @AppStorage("isSmartRecognitionEnabled") var isSmartRecognitionEnabled: Bool = true
     
-    @AppStorage("primaryLayoutID") var primaryLayoutID: String = "com.apple.keylayout.US"
-    @AppStorage("secondaryLayoutID") var secondaryLayoutID: String = "com.apple.keylayout.RussianWin"
+    @AppStorage("primaryLayoutID") var primaryLayoutID: String = "com.apple.keylayout.ABC"
+    @AppStorage("secondaryLayoutID") var secondaryLayoutID: String = "com.apple.keylayout.Russian"
     
     init() {
         // Automatic keyboard layout detection for defaults
@@ -22,17 +21,30 @@ class PreferencesManager: ObservableObject {
         let installed = LayoutMapper.shared.getInstalledLayouts()
         
         if UserDefaults.standard.string(forKey: "primaryLayoutID") == nil {
-            if let english = installed.first(where: { $0.id.lowercased().contains("us") || $0.id.lowercased().contains("abc") }) {
+            if let abc = installed.first(where: { $0.id == "com.apple.keylayout.ABC" }) {
+                primaryLayoutID = abc.id
+            } else if let us = installed.first(where: { $0.id == "com.apple.keylayout.US" }) {
+                primaryLayoutID = us.id
+            } else if let english = installed.first(where: {
+                let lower = $0.id.lowercased()
+                return !lower.contains("russian")
+                    && (lower.contains("abc") || lower.contains(".us") || lower.contains("english"))
+            }) {
                 primaryLayoutID = english.id
             } else if let first = installed.first {
                 primaryLayoutID = first.id
             }
         }
         if UserDefaults.standard.string(forKey: "secondaryLayoutID") == nil {
-            if let russian = installed.first(where: { $0.id.lowercased().contains("russian") || $0.id.lowercased().contains("ru") }) {
+            if let russianExact = installed.first(where: { $0.id == "com.apple.keylayout.Russian" }) {
+                secondaryLayoutID = russianExact.id
+            } else if let russian = installed.first(where: {
+                let lower = $0.id.lowercased()
+                return lower.contains("russian") || lower.hasSuffix(".ru")
+            }) {
                 secondaryLayoutID = russian.id
-            } else if installed.count > 1 {
-                secondaryLayoutID = installed[1].id
+            } else if let fallback = installed.first(where: { $0.id != primaryLayoutID }) {
+                secondaryLayoutID = fallback.id
             }
         }
         updateMapping()

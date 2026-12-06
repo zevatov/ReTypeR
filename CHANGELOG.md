@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+## [1.4.2] — 2026-12-06
+
+### Fixed
+
+- **Переключение системной раскладки после конвертации (`ConversionEngine`, `LayoutMapper`)**:
+  - Целевая раскладка после конвертации теперь определяется по направлению фактически конвертированных токенов (`targetLayoutSide`), а не по общему доминирующему скрипту всего текста и порогу `isMixed > 35%`. Ранее при включённом `autoSelectAllText` фразы с русским началом и ошибочным английским хвостом (`привет ... nfrlt` / `Привет, ghbdtn!`) либо вообще не переключали раскладку, либо переключали её обратно на английскую.
+  - В `LayoutMapper.switchToLayout` добавлен fallback поиска через `resolveSelectableLayout`, выполнение строго на main thread, структурированное логирование `stage=switchLayout` в `retyper.log` и однократная проверка/повтор через 0.10 с при задержке macOS TSM; задержка переключения после вставки через буфер обмена увеличена с 50 мс до 120 мс.
+- **Улучшение качества конвертации (`SmartScorer`, `TextService`, `AppDelegate`)**:
+  - По реальной записи из `conversion_log.jsonl` исправлена конвертация смешанных фраз с опечаткой в ошибочной раскладке в конце (например, `nfrlt` → `такде` в русском контексте), добавлен симметричный 1-typo поиск в словаре (`hasSingleTypoNeighbor`), смягчены пороги биграмм для 5–6-буквенных слов в сильном контексте (`cjhzy` → `сорян`, `dbcgth` → `виспер`), добавлен фильтр невозможных начал (`ь`, `ъ`, `ы`) и современных разговорных/IT-слов без ложных срабатываний на технических протоколах (`https`, `json`, `mcp`, `git`, `xcode`).
+  - Добавлена поддержка клавиши `\` как `ё` на ANSI-раскладках macOS (`dc\` → `всё`) с сохранением защиты Windows-путей, escape-последовательностей (`\n`) и разделённых слешем слов.
+  - В `TextService.focusedElement()` добавлена ленивая однократная активация `AXManualAccessibility` / `AXEnhancedUserInterface` при пустом фокусе или `AXWindow`/`AXApplication`.
+  - В `PreferencesManager.init()` исправлен баг подстроки (`"russian".contains("us")`), и добавлен фоновый прогрев словарей/биграмм `SmartScorer.shared.prewarm()` при запуске.
+
+### Changed
+
+- **Настройки по умолчанию (`PreferencesManager`, `SettingsView`)**:
+  - Активные пользовательские настройки зафиксированы значениями по умолчанию: `autoSelectAllText = true`, `isHistoryEnabled = true`, `isConversionLogEnabled = true`, `isSmartRecognitionEnabled = true`, `isToastEnabled = true`, `switchLayoutAfterConversion = true`, `primaryLayoutID = "com.apple.keylayout.ABC"`, `secondaryLayoutID = "com.apple.keylayout.Russian"`.
+- Версия приложения: **1.4.2 / build 9** (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` в [`project.yml`](project.yml)); набор юнит-тестов расширен до **83 тестов** (`0 failures`).
+
 ## [1.4.1] — 2026-12-04
 
 ### Fixed

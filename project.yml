@@ -13,8 +13,8 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.4.1"
-    CURRENT_PROJECT_VERSION: "8"
+    MARKETING_VERSION: "1.4.2"
+    CURRENT_PROJECT_VERSION: "9"
     # Real Apple Development identity (stable public Team ID): amfid on
     # current macOS rejects ad-hoc signatures at launch ("The file is adhoc
     # signed or signed by an unknown certificate chain"), so Development-
