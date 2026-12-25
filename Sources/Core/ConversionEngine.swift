@@ -29,6 +29,14 @@ class ConversionEngine {
 
             self.isConverting = true
             let initialTarget = TextService.shared.inspectFocusedTarget()
+            if initialTarget.axAPIDisabled {
+                AppLogger.shared.logPipeline(
+                    stage: "ax",
+                    code: "api_disabled",
+                    action: "fallback",
+                    reason: "app=\(initialTarget.bundleID ?? "nil")"
+                )
+            }
 
             if PreferencesManager.shared.autoSelectAllText {
                 TextService.shared.selectAllIfNeeded { [weak self] outcome in
@@ -101,6 +109,12 @@ class ConversionEngine {
             guard let self = self else { return }
             guard let text = selectedText,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                AppLogger.shared.logPipeline(
+                    stage: "capture",
+                    code: "empty",
+                    action: "aborted",
+                    reason: "autoSelect=\(usedAutoSelectAll) app=\(targetSnapshot.bundleID ?? "nil") role=\(targetSnapshot.role ?? "nil")"
+                )
                 self.finishConversion()
                 return
             }

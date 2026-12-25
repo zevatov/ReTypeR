@@ -37,7 +37,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else {
                 // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2"
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.3"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
                 }
@@ -121,7 +121,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Positions < 400 collide with the Clock; positions > 1800 are stale absolute coordinates from multi-monitor setups.
         if currentPos < 400 || currentPos > 1800 {
             UserDefaults.standard.set(620.0, forKey: prefKey)
-            UserDefaults.standard.synchronize()
         }
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -130,6 +129,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            // macOS 26/27 transparent Liquid Glass menu bar can switch between light and dark
+            // glyphs independently of AppleInterfaceStyle when wallpapers or Spaces change.
+            button.publisher(for: \.effectiveAppearance)
+                .dropFirst()
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in
+                    self?.updateStatusIcon()
+                }
+                .store(in: &cancellables)
         }
         
         updateStatusIcon()
@@ -163,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pop.contentViewController = NSHostingController(rootView: MenuBarView())
         self.popover = pop
 
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         sender.window?.makeKey()
 
@@ -241,10 +249,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dotColor = .systemGreen     // 🟢 Active & Ready
             }
             
-            // 2. Keyboard Glyph Styling with dynamic dark/light appearance resolution
-            let isDark = (UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark")
-                || (button.window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
-                || (NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+            // 2. Keyboard Glyph Styling: prioritize the status button's own effectiveAppearance
+            // so the glyph adapts accurately to macOS 26/27 transparent Liquid Glass menu bars
+            // over both bright and dark wallpapers.
+            let appearance = button.effectiveAppearance
+            let matchedAppearance = appearance.bestMatch(from: [.darkAqua, .aqua])
+                ?? button.window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+                ?? NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+            let isDark = (matchedAppearance == .darkAqua)
             let baseColor: NSColor = isDark ? .white : NSColor(white: 0.1, alpha: 1.0)
             let activeColor = isEnabled ? baseColor : NSColor(white: 0.5, alpha: 1.0)
 

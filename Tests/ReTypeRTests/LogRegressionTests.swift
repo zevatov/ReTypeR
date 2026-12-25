@@ -550,4 +550,120 @@ final class SyntheticKeyRegressionTests: XCTestCase {
         XCTAssertEqual(LayoutMapper.convertDetailed("\\n", using: snapshot).text, "\\n")
         XCTAssertEqual(LayoutMapper.convertDetailed("true\\false", using: snapshot).text, "true\\false")
     }
+
+    // MARK: - v1.4.3 Production Log Regressions & macOS 27.3 Guards
+
+    /// Production conversion_log.jsonl #41: brand name «Hullyeah» next to mistyped
+    /// Russian must never turn into «Ргдднуфр», while «nl)» in the same Russian
+    /// parenthetical converts to «тд)» without affecting English/uppercase codes.
+    func testLog28ProperNounsSurviveAdjacentConvertedRussian() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        let input = "пайплайн через Hullyeah (nfv pt,hf ctnrf b nl) и то там не"
+        let output = LayoutMapper.shared.convert(input, smart: true, source: .hotkey)
+        XCTAssertEqual(output, "пайплайн через Hullyeah (там зебра сетка и тд) и то там не")
+
+        // Additional proper nouns next to mistyped Russian stay untouched.
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("через Blender nfv pt,hf и Clipen nfv pt,hf", smart: true, source: .hotkey),
+            "через Blender там зебра и Clipen там зебра"
+        )
+
+        // Standalone / English / uppercase 2-letter codes stay protected.
+        XCTAssertEqual(LayoutMapper.shared.convert("nl", smart: true, source: .hotkey), "nl")
+        XCTAssertEqual(LayoutMapper.shared.convert("run ng serve", smart: true, source: .hotkey), "run ng serve")
+        XCTAssertEqual(LayoutMapper.shared.convert("доставка из NL в РФ", smart: true, source: .hotkey), "доставка из NL в РФ")
+    }
+
+    /// Production conversion_log.jsonl #38: «gk.c» → «плюс» must not be blocked
+    /// by the `.c` file extension rule, while real source files stay protected.
+    func testLog29SingleLetterFileExtensionCollisionPlusVsMainC() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("yf crjkmrj [dfnftn fcnhs 6 3 yf gk.c gjlgbcrt ", smart: true, source: .hotkey),
+            "на сколько хватает астры 6 3 на плюс подписке "
+        )
+        XCTAssertEqual(LayoutMapper.shared.convert("Gk.c", smart: true, source: .hotkey), "Плюс")
+        XCTAssertEqual(LayoutMapper.shared.convert("GK.C", smart: true, source: .hotkey), "ПЛЮС")
+
+        let codeInput = "Поправь main.c, app.h, AppDelegate.m и README.md в проекте"
+        XCTAssertEqual(LayoutMapper.shared.convert(codeInput, smart: true, source: .hotkey), codeInput)
+    }
+
+    /// Production conversion_log.jsonl #36: sentence-ending period/comma after a valid
+    /// Russian word (`vj;yj.` → `можно.`) stays punctuation instead of becoming `ю`/`б`,
+    /// while genuine `-ю` Russian endings (`dthcb.` → `версию`, `regk.` → `куплю`) still convert.
+    func testLog30TrailingSentencePeriodPreservedOnValidWord() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("SpaceWare уже сделать gjkexftncz njulf vj;yj.", smart: true, source: .hotkey),
+            "SpaceWare уже сделать получается тогда можно."
+        )
+        XCTAssertEqual(LayoutMapper.shared.convert("ghbdtn, cgfcb,j.", smart: true, source: .hotkey), "привет, спасибо.")
+
+        // Genuine Cyrillic «ю» on `.` key must keep converting when the full word is valid.
+        XCTAssertEqual(LayoutMapper.shared.convert("ltkf.", smart: true, source: .hotkey), "делаю")
+        XCTAssertEqual(LayoutMapper.shared.convert("dthcb.", smart: true, source: .hotkey), "версию")
+        XCTAssertEqual(LayoutMapper.shared.convert("ntreoe.", smart: true, source: .hotkey), "текущую")
+        XCTAssertEqual(LayoutMapper.shared.convert("regk.", smart: true, source: .hotkey), "куплю")
+        XCTAssertEqual(LayoutMapper.shared.convert(".pf.", smart: true, source: .hotkey), "юзаю")
+    }
+
+    /// Production conversion_log.jsonl #11, #26, #27, #28: «шейдеры» must not be split
+    /// into «шей деры», and colloquial «оч» / «гпт» / «вайб» must convert cleanly.
+    func testLog31ShadersNotSplitAndShortRussianSlangConverts() {
+        LayoutMapper.shared.refreshAvailableLayouts()
+        LayoutMapper.shared.buildBidirectionalMap(
+            layoutAID: "com.apple.keylayout.ABC",
+            layoutBID: "com.apple.keylayout.Russian"
+        )
+        PreferencesManager.shared.isSmartRecognitionEnabled = true
+        SmartScorer.shared.resetHysteresis()
+
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("yf 10 ghjwtynjd itqlths ntgktt yfv yflj dfq, rfr yf crhbyt ", smart: true, source: .hotkey),
+            "на 10 процентов шейдеры теплее нам надо вайб как на скрине "
+        )
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("yt yflj ytjnrfnsdfqcz 'rcgthbvtynbhetv ghzvj ctqxfc ltkftv njkmrj itqlths", smart: true, source: .hotkey),
+            "не надо неоткатывайся экспериментируем прямо сейчас делаем только шейдеры"
+        )
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("vyt yt jx yhfdbncz", smart: true, source: .hotkey),
+            "мне не оч нравится"
+        )
+        XCTAssertEqual(
+            LayoutMapper.shared.convert("nfr ye cvjnhb xnj vyt ugn bvtl;", smart: true, source: .hotkey),
+            "так ну смотри что мне гпт имедж"
+        )
+    }
+
+    /// Empty AXSelectedText strings (Firefox AXComboBox timing quirk) must be treated
+    /// as unreadable so TextService falls back to clipboard capture.
+    func testUsableAXSelectedTextRejectsEmptyStrings() {
+        XCTAssertNil(TextService.usableAXSelectedText(nil))
+        XCTAssertNil(TextService.usableAXSelectedText(""))
+        XCTAssertEqual(TextService.usableAXSelectedText("ghbdtn"), "ghbdtn")
+        XCTAssertFalse(PermissionsManager.permissionSectionTitle.isEmpty)
+    }
 }

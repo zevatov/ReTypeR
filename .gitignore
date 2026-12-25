@@ -25,6 +25,7 @@ Package.pins
 build/
 dist/
 *.dmg
+*.dmg.sha256
 *.app
 *.zip
 *.tar.gz

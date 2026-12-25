@@ -1,7 +1,8 @@
 import SwiftUI
 import AppKit
 
-class WindowManager: ObservableObject {
+@MainActor
+final class WindowManager: ObservableObject {
     static let shared = WindowManager()
     
     private var settingsWindow: NSWindow?
@@ -9,13 +10,12 @@ class WindowManager: ObservableObject {
     private var toastWindow: NSWindow?
     private var toastTimer: Timer?
     
-    @MainActor
     func showSettings() {
         if let window = settingsWindow {
             window.orderFrontRegardless()
             window.makeKeyAndOrderFront(nil)
             window.makeKey()
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         
@@ -39,7 +39,7 @@ class WindowManager: ObservableObject {
         
         self.settingsWindow = window
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         
         // Handle window close
         NotificationCenter.default.addObserver(
@@ -57,11 +57,10 @@ class WindowManager: ObservableObject {
         }
     }
     
-    @MainActor
     func showOnboarding() {
         if let window = onboardingWindow {
             window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            NSApp.activate()
             return
         }
         
@@ -69,19 +68,19 @@ class WindowManager: ObservableObject {
         let hostingView = NSHostingView(rootView: onboardingView)
         
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 440, height: 280),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 290),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        window.title = "Универсальный доступ"
+        window.title = PermissionsManager.permissionSectionTitle
         window.contentView = hostingView
         window.center()
         window.isReleasedWhenClosed = false
         
         self.onboardingWindow = window
         window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         
         NotificationCenter.default.addObserver(
             self,
@@ -91,7 +90,6 @@ class WindowManager: ObservableObject {
         )
     }
     
-    @MainActor
     func closeOnboarding() {
         onboardingWindow?.close()
         onboardingWindow = nil
@@ -104,7 +102,6 @@ class WindowManager: ObservableObject {
         }
     }
     
-    @MainActor
     func showInfoToast(message: String, isWarning: Bool = false) {
         toastTimer?.invalidate()
         toastWindow?.close()
@@ -131,7 +128,6 @@ class WindowManager: ObservableObject {
         presentToast(panel, duration: isWarning ? 2.4 : 1.5)
     }
     
-    @MainActor
     private func positionAtBottomCenter(_ panel: NSPanel) {
         let mouseLocation = NSEvent.mouseLocation
         let targetScreen = NSScreen.screens.first(where: { NSMouseInRect(mouseLocation, $0.frame, false) })
@@ -145,7 +141,6 @@ class WindowManager: ObservableObject {
         }
     }
     
-    @MainActor
     private func presentToast(_ panel: NSPanel, duration: TimeInterval = 1.5) {
         self.toastWindow = panel
         
@@ -160,14 +155,12 @@ class WindowManager: ObservableObject {
         
         // Automatically hide after duration
         toastTimer = Timer.scheduledTimer(withTimeInterval: duration, repeats: false) { [weak self] _ in
-            guard let self = self else { return }
-            Task { @MainActor in
-                self.hideToast()
+            Task { @MainActor [weak self] in
+                self?.hideToast()
             }
         }
     }
     
-    @MainActor
     func showToast(original: String, converted: String) {
         toastTimer?.invalidate()
         toastWindow?.close()
@@ -194,16 +187,18 @@ class WindowManager: ObservableObject {
         presentToast(panel)
     }
     
-    @MainActor
     private func hideToast() {
         guard let panel = toastWindow else { return }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.35
             panel.animator().alphaValue = 0.0
-        }, completionHandler: {
-            panel.close()
-            if self.toastWindow == panel {
-                self.toastWindow = nil
+        }, completionHandler: { [weak self, weak panel] in
+            Task { @MainActor [weak self, weak panel] in
+                guard let panel else { return }
+                panel.close()
+                if self?.toastWindow === panel {
+                    self?.toastWindow = nil
+                }
             }
         })
     }

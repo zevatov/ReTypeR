@@ -27,6 +27,6 @@
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
-	<string>ReTypeR нуждается в доступе к функциям Универсального доступа (Accessibility) для чтения выделенного текста и эмуляции нажатий клавиш.</string>
+	<string>ReTypeR нуждается в разрешении «Обход защиты системы и приложений» / «Универсальный доступ» (Accessibility) для чтения выделенного текста и замены раскладки.</string>
 </dict>
 </plist>

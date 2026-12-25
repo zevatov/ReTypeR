@@ -8,13 +8,13 @@ options:
 packages:
   KeyboardShortcuts:
     url: https://github.com/sindresorhus/KeyboardShortcuts
-    exactVersion: 2.4.0
+    exactVersion: 3.1.0
 
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "1.4.2"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "1.4.3"
+    CURRENT_PROJECT_VERSION: "10"
     # Real Apple Development identity (stable public Team ID): amfid on
     # current macOS rejects ad-hoc signatures at launch ("The file is adhoc
     # signed or signed by an unknown certificate chain"), so Development-
@@ -70,7 +70,7 @@ targets:
         LSUIElement: true
         LSMultipleInstancesProhibited: true
         LSMinimumSystemVersion: "15.0"
-        NSAccessibilityUsageDescription: "ReTypeR нуждается в доступе к функциям Универсального доступа (Accessibility) для чтения выделенного текста и эмуляции нажатий клавиш."
+        NSAccessibilityUsageDescription: "ReTypeR нуждается в разрешении «Обход защиты системы и приложений» / «Универсальный доступ» (Accessibility) для чтения выделенного текста и замены раскладки."
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.retyper.app

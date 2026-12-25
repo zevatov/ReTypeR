@@ -34,7 +34,7 @@ struct SettingsView: View {
                         Text("ReTypeR")
                             .font(.system(size: 18, weight: .bold))
                         HStack(spacing: 6) {
-                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.2")")
+                            Text("Умная смена раскладки клавиатуры • Версия \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.3")")
                                 .font(.system(size: 11))
                                 .foregroundColor(.secondary)
 
@@ -95,7 +95,9 @@ struct SettingsView: View {
                 }
 
                 // Section 0: System Permissions Alert (SingAR amber card)
-                if !permissions.isAccessibilityGranted {
+                if !permissions.isAccessibilityGranted
+                    || !permissions.isGlobalAccessibilityGranted
+                    || permissions.isPasteboardAccessDenied {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill")
@@ -106,13 +108,36 @@ struct SettingsView: View {
                         }
 
                         VStack(spacing: 8) {
-                            permissionRow(
-                                title: "Универсальный доступ (чтение и замена текста)",
-                                isGranted: permissions.isAccessibilityGranted,
-                                icon: "accessibility",
-                                onRequest: { permissions.requestAccessibility() },
-                                onOpenSettings: { permissions.openAccessibilitySettings() }
-                            )
+                            if !permissions.isAccessibilityGranted {
+                                permissionRow(
+                                    title: "\(PermissionsManager.permissionSectionTitle) (чтение и замена текста)",
+                                    isGranted: false,
+                                    icon: "accessibility",
+                                    onRequest: { permissions.requestAccessibility() },
+                                    onOpenSettings: { permissions.openAccessibilitySettings() }
+                                )
+                            } else if !permissions.isGlobalAccessibilityGranted {
+                                permissionRow(
+                                    title: "«\(PermissionsManager.permissionSectionTitle)» — включите «Управление Mac и всеми приложениями» для работы во всех окнах",
+                                    isGranted: false,
+                                    icon: "accessibility",
+                                    onRequest: { permissions.requestAccessibility() },
+                                    onOpenSettings: { permissions.openAccessibilitySettings() }
+                                )
+                            }
+
+                            if permissions.isPasteboardAccessDenied {
+                                if !permissions.isAccessibilityGranted || !permissions.isGlobalAccessibilityGranted {
+                                    Divider()
+                                }
+                                permissionRow(
+                                    title: "Вставка из других приложений (буфер обмена для Web/Electron)",
+                                    isGranted: false,
+                                    icon: "doc.on.clipboard",
+                                    onRequest: { permissions.openPasteboardSettings() },
+                                    onOpenSettings: { permissions.openPasteboardSettings() }
+                                )
+                            }
                         }
                         .padding(12)
                         .background(Color.brandCard)

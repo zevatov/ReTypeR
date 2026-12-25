@@ -451,20 +451,36 @@ final class SmartScorer {
         hasStrongTargetAnchor: Bool = false,
         isWholeTextAllCaps: Bool = false
     ) -> Bool {
-        let candLetterCount = candidate.filter { $0.isLetter }.count
-        let origLetterCount = original.filter { $0.isLetter }.count
-        let origLettersForTwoLetter = original.filter { $0.isLetter }
+        let candLetters = candidate.filter { $0.isLetter }
+        let origLetters = original.filter { $0.isLetter }
+        let candLetterCount = candLetters.count
+        let origLetterCount = origLetters.count
         let isUppercaseInitialWithPunct =
             originalLanguage == "en" &&
             !isWholeTextAllCaps &&
             origLetterCount == 1 &&
-            origLettersForTwoLetter.allSatisfy { $0.isUppercase }
+            origLetters.allSatisfy { $0.isUppercase }
         let allowsTwoLetterPunctuationCandidate =
             hasConvertedNeighborEvidence &&
             !isUppercaseInitialWithPunct &&
             candLetterCount == 2 &&
             origLetterCount == 1 &&
-            frequencyStore.rank(of: candidate.lowercased(), language: candidateLanguage) != nil
+            frequencyStore.rank(of: candLetters.lowercased(), language: candidateLanguage) != nil
+
+        // Context-gated 2-letter Russian abbreviations (e.g. «nl)» → «тд)», «ng» → «тп», «nr» → «тк»).
+        // Require lowercase original (unless whole text is CAPS) plus active conversion or strong RU anchor
+        // so uppercase country/tech codes («NL», «NG») and English prose never flip.
+        let allowsContextAbbreviation =
+            candidateLanguage == "ru" &&
+            candLetterCount == 2 &&
+            origLetterCount == 2 &&
+            (hasConvertedNeighborEvidence || hasStrongTargetAnchor) &&
+            (isWholeTextAllCaps || origLetters.allSatisfy { $0.isLowercase }) &&
+            ruContextAbbreviations.contains(candLetters.lowercased())
+        if allowsContextAbbreviation {
+            return true
+        }
+
         guard candLetterCount >= 3 || allowsTwoLetterPunctuationCandidate else { return false }
 
         // Russian words of >= 3 letters resolved via undecided vote must contain
@@ -518,10 +534,24 @@ final class SmartScorer {
            origAvg >= -3.5,
            let candAvg = bigramScore(word: candidate, language: candidateLanguage) {
             if !hasRuEdgeArtifact {
+                // Capitalized Latin proper nouns / brand names (e.g. «Hullyeah», «Blender»,
+                // «SpaceWare») with plausible English phonotactics must never be degraded
+                // into Cyrillic gibberish just because a nearby token converted.
+                let isCapitalizedPlausibleLatinBrand =
+                    originalLanguage == "en" &&
+                    !isWholeTextAllCaps &&
+                    origAvg >= -3.2 &&
+                    origLetters.contains(where: { $0.isUppercase }) &&
+                    Self.hasEnglishVowels(original)
+                if isCapitalizedPlausibleLatinBrand && candAvg < origAvg {
+                    return false
+                }
+
                 if hasConvertedNeighborEvidence {
                     // Neighbors actually converted in this direction: allow slight
-                    // bigram ties (e.g. «xtryb» vs «чекни»), reject garbage.
-                    if candAvg < -3.5 || candAvg < origAvg - 1.5 { return false }
+                    // bigram ties (e.g. «xtryb» vs «чекни» at -0.14), reject clear
+                    // degradations (e.g. «hullyeah» → «ргдднуфр» at -0.59).
+                    if candAvg < -3.5 || candAvg < origAvg - 0.30 { return false }
                 } else if hasStrongTargetAnchor {
                     // Surrounded by valid target-language words with zero kept source
                     // neighbors: rescue unpronounceable no-vowel EN->RU typos (e.g.
@@ -531,7 +561,7 @@ final class SmartScorer {
                         originalLanguage == "en" &&
                         candLetterCount >= 5 &&
                         !isWholeTextAllCaps &&
-                        !origLettersForTwoLetter.allSatisfy({ $0.isUppercase }) &&
+                        !origLetters.allSatisfy({ $0.isUppercase }) &&
                         !Self.hasEnglishVowels(original)
                     if isUnpronounceableNoVowelEN {
                         if candAvg < -3.5 { return false }
@@ -684,14 +714,23 @@ final class SmartScorer {
     /// Everyday colloquial / IT Russian words missing from OpenSubtitles 2018
     /// and Apple's Russian spellchecker (weakValid trust).
     private let ruColloquialWords: Set<String> = [
-        "кароч", "короч", "чекни", "виспер", "сорян", "кст", "лан", "ваще",
+        "кароч", "короч", "чекни", "виспер", "сорян", "кст", "лан", "ваще", "оч", "гпт",
         "промпт", "промпта", "промпту", "промпты", "промптов",
+        "шейдер", "шейдера", "шейдеру", "шейдером", "шейдере",
+        "шейдеры", "шейдеров", "шейдерам", "шейдерами", "шейдерах",
+        "вайб", "вайба", "вайбом", "вайбы", "вайбкодинг", "вайбкодинга",
         "скрин", "скрины", "синга", "ретайпер", "мтовик",
         "антигравити", "обсидиан", "обсидиане", "гитхаб", "гитхабе",
         "телеграм", "телеграме", "телега", "телеге",
         "нейронка", "нейронки", "нейронку",
         "икскод", "дебаг", "рефактор", "хоткей", "хоткеи", "клава", "клаве"
     ]
+    /// 2-letter Russian abbreviations whose Latin key forms («nl», «ng», «nr», «g;»)
+    /// should only convert inside active Russian / converted context.
+    private let ruContextAbbreviations: Set<String> = ["тд", "тп", "тк", "пж"]
+    /// Common Russian acronyms (e.g. «РФ», «ВК», «ПК», «ИИ», «МСК», «СПБ», «ООО», «США»)
+    /// that must stay untouched in Russian prose rather than flipping into English lookalikes («HA»).
+    private let ruAcronyms: Set<String> = ["рф", "вк", "пк", "ии", "мск", "спб", "ооо", "сша"]
     /// Short Latin abbreviations used in bilingual/technical prose (e.g. «vs»)
     /// that require local active EN→RU conversion evidence to convert («мы»).
     private let enContextProtectedShortWords: Set<String> = ["vs"]
@@ -704,7 +743,8 @@ final class SmartScorer {
         "навряд", "наврядли", "врядли", "сейчас", "сегодня", "наконец",
         "затем", "оттуда", "отсюда", "отныне", "навсегда", "надеюсь",
         "пожалуй", "стало", "проблема", "проблемы", "алгоритм", "алгоритма",
-        "ассетов", "ассеты", "ассет"
+        "ассетов", "ассеты", "ассет",
+        "шейдер", "шейдера", "шейдеры", "шейдеров"
     ]
 
     /// Bound prefixes that must never be split off from a compound word by `splitCandidate`
@@ -936,7 +976,9 @@ final class SmartScorer {
             }
 
             // Protected fragments are never converted.
-            if isProtected(segment) {
+            let latinToCyrillicMap = (languageA == "en" && languageB == "ru") ? aToB
+                : ((languageB == "en" && languageA == "ru") ? bToA : [:])
+            if isProtected(segment, latinToCyrillic: latinToCyrillicMap) {
                 items.append(Pending(output: segment, original: segment))
                 continue
             }
@@ -975,7 +1017,46 @@ final class SmartScorer {
             let mixedScript = Self.scriptOf(segment) == nil
 
             let originalTrust = classifyToken(segment, language: originalLang)
-            let candidateTrust = classifyToken(candidate, language: candidateLang)
+            var candidateTrust = classifyToken(candidate, language: candidateLang)
+
+            // Preserve sentence-ending `.` / `,` when typed on the English layout
+            // after a valid Russian word (e.g. `vj;yj.` → `можно.`, `ghbdtn,` → `привет,`),
+            // while keeping genuine `-ю`/`-б` endings (`dthcb.` → `версию`, `regk.` → `куплю`)
+            // untouched because their full candidate is already valid.
+            if originalLang == "en",
+               candidateLang == "ru",
+               originalTrust == .invalid,
+               candidateTrust == .invalid,
+               let lastChar = segment.last,
+               (lastChar == "." || lastChar == ",") {
+                var stemEnd = segment.endIndex
+                while stemEnd > segment.startIndex {
+                    let prev = segment.index(before: stemEnd)
+                    let ch = segment[prev]
+                    if ch == "." || ch == "," {
+                        stemEnd = prev
+                    } else {
+                        break
+                    }
+                }
+                let stem = String(segment[..<stemEnd])
+                let trailingPunct = String(segment[stemEnd...])
+                let stemLetters = stem.filter { $0.isLetter }
+                if stemLetters.count >= 2 {
+                    var stemCandidate = String(stem.map { map[$0] ?? $0 })
+                    if isAllUpper {
+                        stemCandidate = stemCandidate.uppercased()
+                    } else if stem.first?.isUppercase == true && stem.dropFirst().allSatisfy({ !$0.isLetter || $0.isLowercase }) {
+                        stemCandidate = stemCandidate.prefix(1).uppercased() + stemCandidate.dropFirst().lowercased()
+                    }
+                    let stemTrust = classifyToken(stemCandidate, language: candidateLang)
+                    let stemCandidateLetterCount = stemCandidate.filter { $0.isLetter }.count
+                    if stemTrust == .strongValid || (stemTrust == .weakValid && stemCandidateLetterCount >= 4) {
+                        candidate = stemCandidate + trailingPunct
+                        candidateTrust = stemTrust
+                    }
+                }
+            }
 
             // Short-word collision resolution (2..4 letters, e.g. "tot" -> "еще", "bp" -> "из", "da" -> "да", "nu" -> "ну")
             if originalTrust == .strongValid && letters.count >= 2 && letters.count <= 4 {
@@ -1456,7 +1537,7 @@ final class SmartScorer {
 
     // MARK: - Protection
 
-    private func isProtected(_ token: String) -> Bool {
+    private func isProtected(_ token: String, latinToCyrillic: [Character: Character] = [:]) -> Bool {
         let lower = token.lowercased()
 
         // Known URL schemes and www-links.
@@ -1553,12 +1634,24 @@ final class SmartScorer {
         }
 
         // Filenames with known technical extensions (README.md, SECURITY.md, CHANGELOG.md, Package.swift).
+        // Exception: single-letter extensions (`.c`, `.h`, `.m`) can collide with Russian words
+        // containing `ю` (`.`) near the end (e.g. `gk.c` → `плюс`, `Gk.c` → `Плюс`). Allow
+        // conversion when the entire token maps to a known Russian frequency word.
         if let dotIdx = strippedOuter.lastIndex(of: "."), dotIdx != strippedOuter.startIndex {
             let namePart = strippedOuter[..<dotIdx]
             let extPart = strippedOuter[strippedOuter.index(after: dotIdx)...].lowercased()
             if Self.protectedFileExtensions.contains(extPart),
                !namePart.isEmpty,
                namePart.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == ".") }) {
+                if extPart.count == 1,
+                   !latinToCyrillic.isEmpty,
+                   namePart.allSatisfy({ $0.isASCII && $0.isLetter }) {
+                    let mappedLower = String(strippedOuter.map { latinToCyrillic[$0] ?? $0 }).lowercased()
+                    if mappedLower.allSatisfy({ $0.isLetter }),
+                       frequencyStore.rank(of: mappedLower, language: "ru") != nil {
+                        return false
+                    }
+                }
                 return true
             }
         }
@@ -1639,7 +1732,7 @@ final class SmartScorer {
         }
 
         // Level 1: explicit whitelists — strong trust.
-        if language == "ru" && ruFunctionWords.contains(lower) { return .strongValid }
+        if language == "ru" && (ruFunctionWords.contains(lower) || ruAcronyms.contains(lower)) { return .strongValid }
         if language == "en" && enFunctionWords.contains(lower) { return .strongValid }
         if language == "en" && (enUnitAbbreviations.contains(lower) || enTechWords.contains(lower) || enContextProtectedShortWords.contains(lower)) { return .strongValid }
         if language == "ru" && ruColloquialWords.contains(lower) { return .weakValid }

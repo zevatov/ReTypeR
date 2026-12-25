@@ -1,8 +1,8 @@
 # ReTypeR — Регламент и пайплайн разработки для AI-агентов
 
 > **Статус:** Обязательный регламент (Pipeline Regulations) для всех AI-ассистентов, работающих с репозиторием ReTypeR.
-> **Актуальная версия:** 1.3.5 (build 6).
-> **Дата утверждения:** 2026-09-28.
+> **Актуальная версия:** 1.4.3 (build 10).
+> **Дата актуализации:** 2026-12-25.
 
 ---
 
@@ -49,15 +49,15 @@
 Любое изменение кода должно следовать строгому алгоритму:
 
 ```
-[Изменение кода] → [xcodegen generate] → [xcodebuild test (61/61)] → [build_dmg.sh] → [git commit] → [Obsidian Sync]
+[Изменение кода] → [xcodegen generate] → [xcodebuild test (88/88)] → [build_dmg.sh] → [git commit] → [Obsidian Sync]
 ```
 
 ### Шаг 1. Верификация тестов
-Перед фиксацией любых правок обязателен прогон полного набора тестов:
+Перед фиксацией любых правок обязателен прогон полного набора тестов (при локальном запуске временно закройте работающий `/Applications/ReTypeR.app`, т.к. `LSMultipleInstancesProhibited` запрещает второй экземпляр хоста):
 ```bash
 xcodegen generate && xcodebuild test -project ReTypeR.xcodeproj -scheme ReTypeR -destination 'platform=macOS'
 ```
-**Критерий успеха:** `** TEST SUCCEEDED **` и `Executed 61 tests, with 0 failures`. Ни один тест не должен падать.
+**Критерий успеха:** `** TEST SUCCEEDED **` и `Executed 88 tests, with 0 failures`. Ни один тест не должен падать.
 
 ### Шаг 2. Сборка DMG-инсталлятора
 Каждый релизный цикл сопровождается сборкой пакета через канонический скрипт:

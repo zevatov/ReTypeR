@@ -7,7 +7,7 @@ let package = Package(
     name: "ReTypeR",
     platforms: [.macOS(.v15)],
     dependencies: [
-        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "2.4.0")
+        .package(url: "https://github.com/sindresorhus/KeyboardShortcuts", exact: "3.1.0")
     ],
     targets: [
         .executableTarget(

@@ -36,6 +36,7 @@ class TextService {
         let selectedRangeLength: Int?
         let valueUTF16Length: Int?
         let canSetSelectedRange: Bool
+        let axAPIDisabled: Bool
     }
 
     /// Bundle IDs of terminal emulators where synthetic Cmd+A selects the entire
@@ -189,11 +190,21 @@ class TextService {
         return .selectedViaCmdA
     }
 
+    /// Pure predicate: an AX read that returns nil or an empty string must fall
+    /// back to the clipboard path (browsers like Firefox often lag updating
+    /// `AXSelectedText` right after `setAXSelectedTextRange` / `Cmd+A` and
+    /// return `""` instead of `nil`).
+    static func usableAXSelectedText(_ rawText: String?) -> String? {
+        guard let rawText, !rawText.isEmpty else { return nil }
+        return rawText
+    }
+
     // MARK: - Public API
 
     func inspectFocusedTarget() -> FocusedTargetSnapshot {
         let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-        guard let element = focusedElement() else {
+        let focus = focusedElementWithStatus()
+        guard let element = focus.element else {
             return FocusedTargetSnapshot(
                 bundleID: bundleID,
                 role: nil,
@@ -201,7 +212,8 @@ class TextService {
                 selectedText: nil,
                 selectedRangeLength: nil,
                 valueUTF16Length: nil,
-                canSetSelectedRange: false
+                canSetSelectedRange: false,
+                axAPIDisabled: focus.apiDisabled
             )
         }
 
@@ -229,7 +241,8 @@ class TextService {
             selectedText: selectedText,
             selectedRangeLength: selectedRange?.length,
             valueUTF16Length: valueLength,
-            canSetSelectedRange: canSetRange
+            canSetSelectedRange: canSetRange,
+            axAPIDisabled: focus.apiDisabled
         )
     }
 
@@ -263,7 +276,15 @@ class TextService {
                let utf16Len = snapshot.valueUTF16Length,
                utf16Len > 0,
                setAXSelectedTextRange(CFRange(location: 0, length: utf16Len), on: element) {
-                completion(.selectedViaAXRange)
+                // Some browsers (e.g. Firefox AXComboBox) acknowledge AXSelectedTextRange
+                // asynchronously; give AXSelectedText 35 ms to settle if it still reads empty.
+                if Self.usableAXSelectedText(getAXStringAttribute(element, attribute: kAXSelectedTextAttribute as CFString)) != nil {
+                    completion(.selectedViaAXRange)
+                } else {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) {
+                        completion(.selectedViaAXRange)
+                    }
+                }
                 return
             }
             // Fallback to Cmd+A if scoped AX range set unexpectedly failed.
@@ -285,13 +306,13 @@ class TextService {
     }
 
     func getSelectedText(completion: @escaping (String?) -> Void) {
-        if let text = getSelectedTextViaAccessibility() {
+        if let text = Self.usableAXSelectedText(getSelectedTextViaAccessibility()) {
             lastAXSelectedText = text
             completion(text)
             return
         }
-        // Selection was not readable via AX; the re-check in
-        // replaceSelectedText is skipped for this round.
+        // Selection was not readable (or still empty) via AX; fall back to
+        // clipboard copy and skip the AX re-check in replaceSelectedText.
         lastAXSelectedText = nil
         getSelectedTextViaClipboard(completion: completion)
     }
@@ -391,16 +412,23 @@ class TextService {
     }
 
     private func focusedElement() -> AXUIElement? {
+        focusedElementWithStatus().element
+    }
+
+    private func focusedElementWithStatus() -> (element: AXUIElement?, apiDisabled: Bool) {
         applyMessagingTimeout(to: systemWideElement)
         var element: CFTypeRef?
         let result = AXUIElementCopyAttributeValue(systemWideElement, kAXFocusedApplicationAttribute as CFString, &element)
-        guard result == .success, let app = element else { return nil }
+        guard result == .success, let app = element else {
+            return (nil, result == .apiDisabled)
+        }
 
         let appElement = app as! AXUIElement
         applyMessagingTimeout(to: appElement)
         var focused: CFTypeRef?
         let focusedResult = AXUIElementCopyAttributeValue(appElement, kAXFocusedUIElementAttribute as CFString, &focused)
         var resolvedElement: AXUIElement? = (focusedResult == .success) ? (focused as! AXUIElement) : nil
+        let apiDisabled = (focusedResult == .apiDisabled)
 
         // Chromium/Electron and Firefox keep deep web/composer controls hidden
         // from AX until `AXManualAccessibility` / `AXEnhancedUserInterface` is enabled.
@@ -409,7 +437,7 @@ class TextService {
             applyMessagingTimeout(to: $0)
             return getAXStringAttribute($0, attribute: kAXRoleAttribute as CFString)
         }
-        if resolvedElement == nil || role == "AXWindow" || role == "AXApplication" {
+        if !apiDisabled && (resolvedElement == nil || role == "AXWindow" || role == "AXApplication") {
             var pid: pid_t = 0
             if AXUIElementGetPid(appElement, &pid) == .success,
                pid > 0,
@@ -431,7 +459,7 @@ class TextService {
         if let resolvedElement {
             applyMessagingTimeout(to: resolvedElement)
         }
-        return resolvedElement
+        return (resolvedElement, apiDisabled)
     }
 
     private func getAXStringAttribute(_ element: AXUIElement, attribute: CFString) -> String? {
@@ -495,8 +523,37 @@ class TextService {
         return (savedItems, previousContents)
     }
 
+    private func isPasteboardAccessDenied(_ pasteboard: NSPasteboard) -> Bool {
+        if #available(macOS 15.4, *) {
+            let denied = (pasteboard.accessBehavior == .alwaysDeny)
+            PermissionsManager.shared.checkPasteboardAccess()
+            return denied
+        }
+        return false
+    }
+
     private func getSelectedTextViaClipboard(completion: @escaping (String?) -> Void) {
         let pasteboard = NSPasteboard.general
+        if isPasteboardAccessDenied(pasteboard) {
+            let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "nil"
+            AppLogger.shared.logPipeline(
+                stage: "capture",
+                code: "pasteboard_denied",
+                action: "aborted",
+                reason: "accessBehavior=alwaysDeny app=\(bundleID)"
+            )
+            if PreferencesManager.shared.isToastEnabled {
+                Task { @MainActor in
+                    WindowManager.shared.showInfoToast(
+                        message: "Доступ к буферу запрещён — разрешите «Вставка из других приложений» в Настройках macOS",
+                        isWarning: true
+                    )
+                }
+            }
+            completion(nil)
+            return
+        }
+
         let snapshot = capturePasteboardSnapshot(pasteboard)
 
         clipboardSessionToken &+= 1
@@ -540,7 +597,8 @@ class TextService {
         onFinished: (() -> Void)? = nil
     ) {
         let pasteboard = NSPasteboard.general
-        let snapshot = capturePasteboardSnapshot(pasteboard)
+        let pasteboardReadDenied = isPasteboardAccessDenied(pasteboard)
+        let snapshot = pasteboardReadDenied ? (items: [[NSPasteboard.PasteboardType: Data]](), stringFallback: nil as String?) : capturePasteboardSnapshot(pasteboard)
 
         clipboardSessionToken &+= 1
         let sessionToken = clipboardSessionToken
@@ -561,6 +619,7 @@ class TextService {
         let pasteGraceDelay: TimeInterval = 0.35
         DispatchQueue.main.asyncAfter(deadline: .now() + pasteGraceDelay) { [weak self] in
             if let self = self,
+               !pasteboardReadDenied,
                self.clipboardSessionToken == sessionToken,
                pasteboard.changeCount == pasteChangeCount {
                 self.restorePasteboard(

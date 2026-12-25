@@ -2,10 +2,11 @@ import Foundation
 import KeyboardShortcuts
 
 extension KeyboardShortcuts.Name {
-    static let convertText = Self("convertText", default: .init(.space, modifiers: [.control, .shift]))
+    static let convertText = Self("convertText", initial: .init(.space, modifiers: [.control, .shift]))
 }
 
-class HotkeyManager {
+@MainActor
+final class HotkeyManager {
     static let shared = HotkeyManager()
     private var isSetup = false
     

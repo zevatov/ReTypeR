@@ -35,10 +35,10 @@ struct OnboardingView: View {
             // Permissions Card (SingAR style)
             VStack(spacing: 12) {
                 permissionItem(
-                    title: "Универсальный доступ",
-                    subtitle: "Для чтения и автоматической замены выделенного текста",
+                    title: PermissionsManager.permissionSectionTitle,
+                    subtitle: PermissionsManager.permissionOnboardingSubtitle,
                     icon: "accessibility",
-                    isGranted: permissions.isAccessibilityGranted,
+                    isGranted: permissions.isGlobalAccessibilityGranted,
                     isRequired: true,
                     onRequest: {
                         permissions.requestAccessibility()
@@ -57,7 +57,7 @@ struct OnboardingView: View {
             )
 
             // Status message
-            if permissions.isAccessibilityGranted {
+            if permissions.isGlobalAccessibilityGranted {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundColor(Color.brandGreen)
@@ -66,6 +66,11 @@ struct OnboardingView: View {
                         .foregroundColor(Color.brandGreen)
                 }
                 .transition(.opacity)
+            } else if permissions.isAccessibilityGranted {
+                Text("Выдан доступ только к отдельным приложениям. Для работы везде включите «Управление Mac и всеми приложениями».")
+                    .font(.caption)
+                    .foregroundColor(Color.brandAmber)
+                    .multilineTextAlignment(.center)
             } else {
                 Text("После выдачи разрешения нажмите «Проверить снова».")
                     .font(.caption)
@@ -74,7 +79,7 @@ struct OnboardingView: View {
 
             // Footer Action Buttons
             HStack(spacing: 12) {
-                if !permissions.isAccessibilityGranted {
+                if !permissions.isGlobalAccessibilityGranted {
                     Button("Проверить снова") {
                         permissions.checkAccessibility()
                     }
@@ -94,7 +99,7 @@ struct OnboardingView: View {
             }
         }
         .padding(20)
-        .frame(width: 440, height: 280)
+        .frame(width: 440, height: 290)
         .onAppear {
             permissions.checkAccessibility()
         }

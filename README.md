@@ -4,11 +4,11 @@
 
 **Нативная утилита для macOS, которая исправляет текст, набранный в неправильной раскладке клавиатуры**
 
-[![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B%20(Sequoia)-black?style=for-the-badge&logo=apple&logoColor=white)](https://apple.com/macos)
+[![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B%20(Sequoia%20–%20Golden%20Gate)-black?style=for-the-badge&logo=apple&logoColor=white)](https://apple.com/macos)
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org)
-[![Tests Passing](https://img.shields.io/badge/Tests-83%2F83%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-88%2F88%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.4.2-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
+[![Release](https://img.shields.io/badge/Release-v1.4.3-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
 
 <br/>
 
@@ -16,7 +16,7 @@
 
 <br/>
 
-[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v142) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
+[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v143) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
 
 </div>
 
@@ -50,7 +50,7 @@
 
 ---
 
-## Возможности v1.4.2
+## Возможности v1.4.3
 
 ### Умная конвертация раскладок (классы A–H)
 
@@ -65,8 +65,9 @@
 - **Разрешение коллизий коротких слов**: `tot` → `еще`, `bp` → `из`, `pf` → `за`, `lf` → `да`, `ye` → `ну` с контекстным голосованием для сохранения английских фраз (`a tot was playing`, `a cup of tea`).
 - **Слипшиеся слова**: разделение двух известных слов, когда разрез однозначен.
 - **Гистерезис направления и безопасный дефолт**: исключает осцилляции, не трогает URL, e-mail, пути и код (включая API-токены `sk-`, `ghp_`, `Bearer`).
-- **Умное переключение раскладки после конвертации (v1.4.2)**: раскладка переключается в целевой язык фактически исправленных слов даже в смешанных фразах с `⌘A`, с поддержкой 1-typo/сленг-слов, технических протоколов (`https`, `json`, `mcp`) и ANSI `\` → `ё`.
-- **Стабильный статус-бар на всех мониторах**: нативное отображение SF Symbol в темной и светлой теме, корректное позиционирование без перекрытия системными часами macOS Sequoia.
+- **Умное переключение раскладки после конвертации (v1.4.2–1.4.3)**: раскладка переключается в целевой язык фактически исправленных слов даже в смешанных фразах с `⌘A`, с поддержкой 1-typo/сленг-слов, сохранением имён собственных (`Hullyeah`, `Blender`), хвостовой пунктуации (`можно.`), слова `плюс` (`gk.c`), технических протоколов (`https`, `json`, `mcp`) и ANSI `\` → `ё`.
+- **Адаптация под macOS 27 Golden Gate (v1.4.3)**: поддержка новой модели разрешений «Обход защиты системы и приложений» (`kAXTrustedCheckTargetAllApplications`), контроль доступа к буферу обмена (`NSPasteboard.accessBehavior`), адаптивная иконка под прозрачный меню-бар Liquid Glass и обновлённый `KeyboardShortcuts 3.1.0`.
+- **Стабильный статус-бар на всех мониторах**: нативное отображение SF Symbol в темной и светлой теме, корректное позиционирование без перекрытия системными часами macOS Sequoia / Tahoe / Golden Gate.
 
 ---
 
@@ -82,8 +83,8 @@
 
 ## Требования
 
-- macOS 15.0+ (Sequoia)
-- Разрешение **Accessibility** (Универсальный доступ — для чтения выделенного текста и эмуляции клавиш)
+- macOS 15.0+ (Sequoia, Tahoe, Golden Gate / macOS 27.3+)
+- Разрешение **Обход защиты системы и приложений** (на macOS 27.3+, «Управление Mac и всеми приложениями») / **Универсальный доступ (Accessibility)** (на macOS 15–26) — для чтения выделенного текста и замены раскладки
 
 ---
 
