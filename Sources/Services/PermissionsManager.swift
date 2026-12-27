@@ -57,11 +57,15 @@ class PermissionsManager: ObservableObject {
         var options: [String: Any] = [
             kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: prompt
         ]
+        #if compiler(>=6.4)
         if allApplications {
             if #available(macOS 27.3, *) {
                 options[kAXTrustedCheckOptionTargetBundleIdentifier as String] = kAXTrustedCheckTargetAllApplications
             }
         }
+        #else
+        _ = allApplications
+        #endif
         return AXIsProcessTrustedWithOptions(options as CFDictionary)
     }
 
