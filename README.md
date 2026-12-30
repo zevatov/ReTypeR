@@ -6,9 +6,9 @@
 
 [![macOS 15+](https://img.shields.io/badge/macOS-15.0%2B%20(Sequoia%20–%20Golden%20Gate)-black?style=for-the-badge&logo=apple&logoColor=white)](https://apple.com/macos)
 [![Swift 5.9](https://img.shields.io/badge/Swift-5.9-F05138?style=for-the-badge&logo=swift&logoColor=white)](https://swift.org)
-[![Tests Passing](https://img.shields.io/badge/Tests-88%2F88%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
+[![Tests Passing](https://img.shields.io/badge/Tests-91%2F91%20Passed-34C759?style=for-the-badge&logo=xcode&logoColor=white)](Tests/)
 [![License MIT](https://img.shields.io/badge/License-MIT-007AFF?style=for-the-badge)](LICENSE)
-[![Release](https://img.shields.io/badge/Release-v1.4.3-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
+[![Release](https://img.shields.io/badge/Release-v1.4.4-AF52DE?style=for-the-badge&logo=apple)](https://github.com/zevatov/ReTypeR/releases)
 
 <br/>
 
@@ -16,7 +16,7 @@
 
 <br/>
 
-[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v143) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
+[ Скачать ReTypeR.dmg ](https://github.com/zevatov/ReTypeR/releases/latest) • [ Возможности ](#-возможности-v144) • [ Настройки ](docs/SETTINGS_GUIDE.md) • [ Дорожная карта ](#-дорожная-карта-и-экосистема) • [ Сборка ](#-сборка-из-исходников)
 
 </div>
 
@@ -50,7 +50,7 @@
 
 ---
 
-## Возможности v1.4.3
+## Возможности v1.4.4
 
 ### Умная конвертация раскладок (классы A–H)
 
@@ -66,7 +66,7 @@
 - **Слипшиеся слова**: разделение двух известных слов, когда разрез однозначен.
 - **Гистерезис направления и безопасный дефолт**: исключает осцилляции, не трогает URL, e-mail, пути и код (включая API-токены `sk-`, `ghp_`, `Bearer`).
 - **Умное переключение раскладки после конвертации (v1.4.2–1.4.3)**: раскладка переключается в целевой язык фактически исправленных слов даже в смешанных фразах с `⌘A`, с поддержкой 1-typo/сленг-слов, сохранением имён собственных (`Hullyeah`, `Blender`), хвостовой пунктуации (`можно.`), слова `плюс` (`gk.c`), технических протоколов (`https`, `json`, `mcp`) и ANSI `\` → `ё`.
-- **Адаптация под macOS 27 Golden Gate (v1.4.3)**: поддержка новой модели разрешений «Обход защиты системы и приложений» (`kAXTrustedCheckTargetAllApplications`), контроль доступа к буферу обмена (`NSPasteboard.accessBehavior`), адаптивная иконка под прозрачный меню-бар Liquid Glass и обновлённый `KeyboardShortcuts 3.1.0`.
+- **Адаптация под macOS 27 Golden Gate (v1.4.3–1.4.4)**: поддержка новой модели разрешений «Обход защиты системы и приложений» (`kAXTrustedCheckTargetAllApplications`), контроль доступа к буферу обмена (`NSPasteboard.accessBehavior`), динамическая адаптация иконки под прозрачный меню-бар Liquid Glass через `NSAppearance.currentDrawing()` (нулевая нагрузка CPU в простое) и обновлённый `KeyboardShortcuts 3.1.0`.
 - **Стабильный статус-бар на всех мониторах**: нативное отображение SF Symbol в темной и светлой теме, корректное позиционирование без перекрытия системными часами macOS Sequoia / Tahoe / Golden Gate.
 
 ---

@@ -2,10 +2,40 @@ import Cocoa
 import Combine
 import SwiftUI
 
+enum StatusIconState: Equatable {
+    case active
+    case missingPermissions
+    case paused
+
+    static func resolve(isEnabled: Bool, isAccessibilityGranted: Bool) -> StatusIconState {
+        if !isEnabled {
+            return .paused
+        }
+        return isAccessibilityGranted ? .active : .missingPermissions
+    }
+
+    var dotColor: NSColor {
+        switch self {
+        case .active: return .systemGreen
+        case .missingPermissions: return .systemOrange
+        case .paused: return .systemRed
+        }
+    }
+
+    var toolTip: String {
+        switch self {
+        case .active: return "ReTypeR: Работает"
+        case .missingPermissions: return "ReTypeR: Требуются разрешения"
+        case .paused: return "ReTypeR: На паузе"
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
+    private var lastStatusIconState: StatusIconState?
     
     var statusItem: NSStatusItem!
     private var popover: NSPopover?
@@ -37,7 +67,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else {
                 // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.3"
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.4"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
                 }
@@ -46,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         
         // Setup hotkey listener when accessibility permission is granted
         PermissionsManager.shared.$isAccessibilityGranted
+            .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { isGranted in
                 if isGranted && !AppLogger.isRunningTests {
@@ -83,7 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .publisher(for: Notification.Name("AppleInterfaceThemeChangedNotification"))
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in
-                self?.updateStatusIcon()
+                self?.statusItem?.button?.needsDisplay = true
             }
             .store(in: &cancellables)
 
@@ -129,15 +160,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            // macOS 26/27 transparent Liquid Glass menu bar can switch between light and dark
-            // glyphs independently of AppleInterfaceStyle when wallpapers or Spaces change.
-            button.publisher(for: \.effectiveAppearance)
-                .dropFirst()
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] _ in
-                    self?.updateStatusIcon()
-                }
-                .store(in: &cancellables)
+            // Do NOT KVO-observe `button.effectiveAppearance` to reassign `button.image`:
+            // AppKit temporarily mutates `button.appearance` inside
+            // `NSStatusItem._redrawReplicantSnapshot:sourceView:` when rendering secondary-display /
+            // Liquid Glass replicants, creating a 60–100% CPU infinite feedback loop
+            // (`setImage:` -> `_updateReplicants` -> `setAppearance:` -> KVO -> `setImage:`).
+            // Instead, `makeStatusIconImage(for:)` resolves `NSAppearance.currentDrawing()` at draw time.
         }
         
         updateStatusIcon()
@@ -233,45 +261,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     
     func updateStatusIcon() {
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let button = self.statusItem?.button else { return }
-            
-            let isEnabled = PreferencesManager.shared.isAppEnabled
-            let isGranted = PermissionsManager.shared.isAccessibilityGranted
-            
-            // 1. Determine Status Dot Color
-            let dotColor: NSColor
-            if !isEnabled {
-                dotColor = .systemRed       // 🔴 Paused
-            } else if !isGranted {
-                dotColor = .systemOrange    // 🟡 Missing permissions
-            } else {
-                dotColor = .systemGreen     // 🟢 Active & Ready
-            }
-            
-            // 2. Keyboard Glyph Styling: prioritize the status button's own effectiveAppearance
-            // so the glyph adapts accurately to macOS 26/27 transparent Liquid Glass menu bars
-            // over both bright and dark wallpapers.
-            let appearance = button.effectiveAppearance
-            let matchedAppearance = appearance.bestMatch(from: [.darkAqua, .aqua])
-                ?? button.window?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
-                ?? NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua])
+        guard let button = statusItem?.button else { return }
+
+        let newState = StatusIconState.resolve(
+            isEnabled: PreferencesManager.shared.isAppEnabled,
+            isAccessibilityGranted: PermissionsManager.shared.isAccessibilityGranted
+        )
+        guard newState != lastStatusIconState else { return }
+
+        lastStatusIconState = newState
+        button.image = Self.makeStatusIconImage(for: newState)
+        button.toolTip = newState.toolTip
+    }
+
+    /// Builds an appearance-aware status bar image whose keyboard glyph resolves
+    /// `NSAppearance.currentDrawing()` on demand (adapting seamlessly to macOS 26/27
+    /// transparent Liquid Glass menu bars and mixed light/dark multi-monitor setups
+    /// without reassigning `button.image`).
+    static func makeStatusIconImage(for state: StatusIconState) -> NSImage {
+        let baseConfig = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+        let makeGlyph: (NSColor) -> NSImage? = { color in
+            let finalConfig = baseConfig.applying(NSImage.SymbolConfiguration(paletteColors: [color]))
+            return NSImage(systemSymbolName: "keyboard", accessibilityDescription: "ReTypeR")?
+                .withSymbolConfiguration(finalConfig)
+        }
+
+        let darkGlyph: NSImage?
+        let lightGlyph: NSImage?
+        if state == .paused {
+            let pausedGlyph = makeGlyph(NSColor(white: 0.5, alpha: 1.0))
+            darkGlyph = pausedGlyph
+            lightGlyph = pausedGlyph
+        } else {
+            darkGlyph = makeGlyph(.white)
+            lightGlyph = makeGlyph(NSColor(white: 0.1, alpha: 1.0))
+        }
+
+        let dotColor = state.dotColor
+        let totalWidth: CGFloat = 28
+        let totalHeight: CGFloat = 18
+
+        return NSImage(size: NSSize(width: totalWidth, height: totalHeight), flipped: false) { _ in
+            let matchedAppearance = NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua])
             let isDark = (matchedAppearance == .darkAqua)
-            let baseColor: NSColor = isDark ? .white : NSColor(white: 0.1, alpha: 1.0)
-            let activeColor = isEnabled ? baseColor : NSColor(white: 0.5, alpha: 1.0)
 
-            let symbolName = "keyboard"
-            let config = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
-            let colorConfig = NSImage.SymbolConfiguration(paletteColors: [activeColor])
-            let finalConfig = config.applying(colorConfig)
-
-            guard let glyph = NSImage(systemSymbolName: symbolName, accessibilityDescription: "ReTypeR")?
-                .withSymbolConfiguration(finalConfig) else { return }
-
-            let totalWidth: CGFloat = 28
-            let totalHeight: CGFloat = 18
-
-            let combinedImage = NSImage(size: NSSize(width: totalWidth, height: totalHeight), flipped: false) { rect in
+            if let glyph = isDark ? darkGlyph : lightGlyph {
                 let glyphRect = NSRect(
                     x: 0,
                     y: (totalHeight - glyph.size.height) / 2,
@@ -279,24 +313,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     height: glyph.size.height
                 )
                 glyph.draw(in: glyphRect)
-
-                // Draw Status Circle Dot on the right (🟢/🟡/🔴)
-                let dotSize: CGFloat = 6.0
-                let dotRect = NSRect(
-                    x: totalWidth - dotSize - 1,
-                    y: (totalHeight - dotSize) / 2,
-                    width: dotSize,
-                    height: dotSize
-                )
-                let path = NSBezierPath(ovalIn: dotRect)
-                dotColor.setFill()
-                path.fill()
-
-                return true
             }
-            
-            button.image = combinedImage
-            button.toolTip = isEnabled ? (isGranted ? "ReTypeR: Работает" : "ReTypeR: Требуются разрешения") : "ReTypeR: На паузе"
+
+            // Draw Status Circle Dot on the right (🟢/🟡/🔴)
+            let dotSize: CGFloat = 6.0
+            let dotRect = NSRect(
+                x: totalWidth - dotSize - 1,
+                y: (totalHeight - dotSize) / 2,
+                width: dotSize,
+                height: dotSize
+            )
+            let path = NSBezierPath(ovalIn: dotRect)
+            dotColor.setFill()
+            path.fill()
+
+            return true
         }
     }
 }

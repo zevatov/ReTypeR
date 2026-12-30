@@ -74,17 +74,25 @@ class PermissionsManager: ObservableObject {
         let globalGranted = Self.usesProtectionOverrideTerminology
             ? evaluateAccessibilityTrust(prompt: false, allApplications: true)
             : granted
-        self.isAccessibilityGranted = granted
-        self.isGlobalAccessibilityGranted = globalGranted
+        if isAccessibilityGranted != granted {
+            self.isAccessibilityGranted = granted
+        }
+        if isGlobalAccessibilityGranted != globalGranted {
+            self.isGlobalAccessibilityGranted = globalGranted
+        }
         checkPasteboardAccess()
         updateAccessibilityMonitor()
     }
 
     func checkPasteboardAccess() {
+        let denied: Bool
         if #available(macOS 15.4, *) {
-            isPasteboardAccessDenied = (NSPasteboard.general.accessBehavior == .alwaysDeny)
+            denied = (NSPasteboard.general.accessBehavior == .alwaysDeny)
         } else {
-            isPasteboardAccessDenied = false
+            denied = false
+        }
+        if isPasteboardAccessDenied != denied {
+            isPasteboardAccessDenied = denied
         }
     }
 
@@ -97,9 +105,10 @@ class PermissionsManager: ObservableObject {
         guard isAccessibilityGranted else { return }
         guard accessibilityMonitorTimer == nil else { return }
 
-        let timer = Timer(timeInterval: 3.0, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 5.0, repeats: true) { [weak self] _ in
             self?.pollAccessibilityTrust()
         }
+        timer.tolerance = 1.5
         RunLoop.main.add(timer, forMode: .common)
         accessibilityMonitorTimer = timer
     }

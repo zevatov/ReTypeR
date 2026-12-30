@@ -69,7 +69,7 @@ final class AppLogger {
         self.dateFormatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
 
         if logStartup {
-            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.3"
+            let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.4"
             log("🚀 ReTypeR initialized v\(version)")
         }
     }

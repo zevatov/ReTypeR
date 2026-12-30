@@ -6,6 +6,22 @@
 
 ## [Unreleased]
 
+## [1.4.4] — 2026-12-30
+
+### Fixed
+
+- **Критический баг фонового потребления CPU (~60–100% в простое, регресс v1.4.3)**:
+  - Удалена KVO-подписка `button.publisher(for: \.effectiveAppearance)` в `AppDelegate.setupStatusItem()`: при обновлении репликантов строки меню (`NSStatusItem._redrawReplicantSnapshot:sourceView:` на мультимониторных конфигурациях и macOS 26/27 Liquid Glass) AppKit временно переключает `button.appearance`, что вызывало бесконечный цикл обратной связи (`setImage:` → `_updateReplicants` → `setAppearance:` → KVO → `updateStatusIcon()` → `setImage:`).
+  - Иконка статус-бара (`AppDelegate.makeStatusIconImage(for:)`) теперь разрешает светлую/тёмную палитру динамически внутри `NSImage(size:flipped:drawingHandler:)` через `NSAppearance.currentDrawing()`, корректно адаптируясь одновременно на нескольких мониторах с разными обоями и Liquid Glass без переприсваивания `button.image`.
+  - В `AppDelegate.updateStatusIcon()` добавлена дедупликация по `StatusIconState` (`.active` / `.missingPermissions` / `.paused`), исключающая лишние перерисовки при несвязанных событиях `UserDefaults.didChangeNotification`, а обработчик `AppleInterfaceThemeChangedNotification` вызывает только `button.needsDisplay = true`.
+- **Энергоэффективность фонового мониторинга прав (`PermissionsManager`)**:
+  - Устранены ложные срабатывания `ObservableObject.objectWillChange` при неизменных значениях `isAccessibilityGranted`, `isGlobalAccessibilityGranted` и `isPasteboardAccessDenied`.
+  - Таймер мониторинга отзыва Accessibility переведён на интервал `5.0 с` с `tolerance = 1.5 с` для системного coalescing пробуждений macOS.
+
+### Changed
+
+- Версия приложения: **1.4.4 / build 11** (`MARKETING_VERSION`, `CURRENT_PROJECT_VERSION` в [`project.yml`](project.yml)); набор юнит-тестов расширен до **91 теста** (`0 failures`, 0 предупреждений компилятора).
+
 ## [1.4.3] — 2026-12-25
 
 ### Fixed

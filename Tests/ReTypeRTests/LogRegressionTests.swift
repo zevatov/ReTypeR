@@ -1,4 +1,6 @@
 import XCTest
+import AppKit
+import Combine
 @testable import ReTypeR
 
 /// Regression pairs taken verbatim from the v1.2 production log
@@ -665,5 +667,91 @@ final class SyntheticKeyRegressionTests: XCTestCase {
         XCTAssertNil(TextService.usableAXSelectedText(""))
         XCTAssertEqual(TextService.usableAXSelectedText("ghbdtn"), "ghbdtn")
         XCTAssertFalse(PermissionsManager.permissionSectionTitle.isEmpty)
+    }
+
+    // MARK: - v1.4.4 Idle CPU Loop & Status Bar Appearance Regressions
+
+    func testStatusIconStateResolution() {
+        XCTAssertEqual(StatusIconState.resolve(isEnabled: true, isAccessibilityGranted: true), .active)
+        XCTAssertEqual(StatusIconState.resolve(isEnabled: true, isAccessibilityGranted: false), .missingPermissions)
+        XCTAssertEqual(StatusIconState.resolve(isEnabled: false, isAccessibilityGranted: true), .paused)
+        XCTAssertEqual(StatusIconState.resolve(isEnabled: false, isAccessibilityGranted: false), .paused)
+
+        XCTAssertEqual(StatusIconState.active.toolTip, "ReTypeR: Работает")
+        XCTAssertEqual(StatusIconState.missingPermissions.toolTip, "ReTypeR: Требуются разрешения")
+        XCTAssertEqual(StatusIconState.paused.toolTip, "ReTypeR: На паузе")
+    }
+
+    /// The single status-bar NSImage must resolve light/dark keyboard glyph contrast
+    /// dynamically from `NSAppearance.currentDrawing()` without KVO-observing
+    /// `button.effectiveAppearance` (which caused a 60–100% CPU replicant snapshot loop).
+    @MainActor
+    func testDynamicStatusIconAdaptsToCurrentDrawingAppearance() throws {
+        let image = AppDelegate.makeStatusIconImage(for: .active)
+
+        func averageGlyphLuminance(for appearanceName: NSAppearance.Name) throws -> Double {
+            let rep = try XCTUnwrap(NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: 56,
+                pixelsHigh: 36,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ))
+            rep.size = NSSize(width: 28, height: 18)
+            let context = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: rep))
+            let appearance = try XCTUnwrap(NSAppearance(named: appearanceName))
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            appearance.performAsCurrentDrawingAppearance {
+                image.draw(in: NSRect(x: 0, y: 0, width: 28, height: 18))
+            }
+            NSGraphicsContext.restoreGraphicsState()
+
+            var lumaSum = 0.0
+            var opaqueCount = 0
+            // Sample the keyboard glyph zone (left side, excluding the status dot on the right).
+            for y in 0..<36 {
+                for x in 0..<38 {
+                    if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.5 {
+                        lumaSum += 0.299 * color.redComponent + 0.587 * color.greenComponent + 0.114 * color.blueComponent
+                        opaqueCount += 1
+                    }
+                }
+            }
+            XCTAssertGreaterThan(opaqueCount, 50, "Expected keyboard glyph pixels to render")
+            return lumaSum / Double(opaqueCount)
+        }
+
+        let darkBarLuma = try averageGlyphLuminance(for: .darkAqua)
+        let lightBarLuma = try averageGlyphLuminance(for: .aqua)
+        let darkBarLumaAgain = try averageGlyphLuminance(for: .darkAqua)
+
+        XCTAssertGreaterThan(darkBarLuma, 0.85, "Dark menu bar should render a bright white keyboard glyph")
+        XCTAssertLessThan(lightBarLuma, 0.25, "Light menu bar should render a dark keyboard glyph")
+        XCTAssertGreaterThan(darkBarLumaAgain, 0.85, "Switching back to dark appearance must retain white glyph")
+    }
+
+    /// Repeated permission checks with unchanged OS state must not emit spurious
+    /// `ObservableObject.objectWillChange` notifications.
+    func testPermissionsManagerDeduplicatesUnchangedChecks() {
+        let manager = PermissionsManager.shared
+        manager.checkAccessibility()
+
+        var changeCount = 0
+        let cancellable = manager.objectWillChange.sink { _ in
+            changeCount += 1
+        }
+        defer { cancellable.cancel() }
+
+        manager.checkPasteboardAccess()
+        manager.checkAccessibility()
+
+        XCTAssertEqual(changeCount, 0)
     }
 }
