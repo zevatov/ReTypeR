@@ -1,6 +1,6 @@
 # SECURITY.md — модель угроз ReTypeR
 
-> Версия: 1.4.4 / build 11 · Обновлён: 2026-12-30 · Связанный план: [`docs/ref-audit-handoffs.md`](docs/ref-audit-handoffs.md)
+> Версия: 1.4.5 / build 12 · Обновлён: 2026-12-31 · Связанный план: [`docs/ref-audit-handoffs.md`](docs/ref-audit-handoffs.md)
 
 > **Изменение 2026-09-14:** продуктовый OCR-режим (захват видимой области экрана,
 > Vision OCR, разрешение Screen Recording, UI/хоткей/pref) **удалён из прод-кода**.

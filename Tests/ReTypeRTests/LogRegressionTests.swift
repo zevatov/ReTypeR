@@ -754,4 +754,64 @@ final class SyntheticKeyRegressionTests: XCTestCase {
 
         XCTAssertEqual(changeCount, 0)
     }
+
+    // MARK: - v1.4.5 Menu-Bar Popover Double-Toggle Regression
+
+    /// Clicking the menu-bar icon while the transient popover is open causes AppKit's
+    /// `.transient` monitor (or global monitor) to dismiss the popover right before
+    /// `statusItemClicked` runs for that same click. `PopoverToggleGuard` must suppress
+    /// reopening for the same click eventNumber (even across long holds) while allowing
+    /// an immediate subsequent click to reopen with zero artificial cooldown.
+    func testPopoverToggleGuardSuppressesSameClickReopen() {
+        var guardState = PopoverToggleGuard()
+
+        // First click when popover has never been dismissed -> open.
+        XCTAssertTrue(guardState.shouldOpenOnStatusClick(eventNumber: 100, at: 10.0))
+
+        // Second click (eventNumber 101): transient dismissal runs first, then button action.
+        guardState.recordDismissal(eventNumber: 101, at: 12.0)
+        XCTAssertFalse(
+            guardState.shouldOpenOnStatusClick(eventNumber: 101, at: 12.002),
+            "Same click event that dismissed the popover must not reopen it"
+        )
+
+        // Third click (eventNumber 102) immediately afterwards -> must reopen right away.
+        XCTAssertTrue(
+            guardState.shouldOpenOnStatusClick(eventNumber: 102, at: 12.080),
+            "A distinct subsequent click must reopen the popover without delay"
+        )
+
+        // Even if the dismissal wasn't consumed by statusItemClicked (e.g. direct close),
+        // a different eventNumber opens immediately.
+        guardState.recordDismissal(eventNumber: 103, at: 15.0)
+        XCTAssertTrue(guardState.shouldOpenOnStatusClick(eventNumber: 104, at: 15.050))
+
+        // Long press with the same eventNumber (held > fallback window) is still suppressed.
+        guardState.recordDismissal(eventNumber: 105, at: 20.0)
+        XCTAssertFalse(guardState.shouldOpenOnStatusClick(eventNumber: 105, at: 20.800))
+    }
+
+    /// When a dismissal arrives without a mouse eventNumber (e.g. nil / non-mouse event),
+    /// the short fallback suppression window prevents an immediate reopen, while clicks
+    /// after the window open normally — and a nil-event notification never overwrites a
+    /// concrete mouse eventNumber recorded in the same burst.
+    func testPopoverToggleGuardFallbackWindowAndPreservation() {
+        var guardState = PopoverToggleGuard()
+
+        guardState.recordDismissal(eventNumber: nil, at: 30.0)
+        XCTAssertFalse(guardState.shouldOpenOnStatusClick(eventNumber: 200, at: 30.050))
+        // After the click is suppressed and consumed, the very next click reopens cleanly.
+        XCTAssertTrue(guardState.shouldOpenOnStatusClick(eventNumber: 201, at: 30.120))
+
+        // A dismissal with nil eventNumber after the fallback window elapses allows opening.
+        guardState.recordDismissal(eventNumber: nil, at: 40.0)
+        XCTAssertTrue(guardState.shouldOpenOnStatusClick(eventNumber: 202, at: 40.300))
+
+        // A secondary resign-active notification (nil eventNumber) right after a mouse
+        // dismissal must keep the concrete eventNumber so a distinct next click opens immediately.
+        guardState.recordDismissal(eventNumber: 300, at: 50.0)
+        guardState.recordDismissal(eventNumber: nil, at: 50.010)
+        XCTAssertEqual(guardState.lastDismissal?.eventNumber, 300)
+        XCTAssertTrue(guardState.shouldOpenOnStatusClick(eventNumber: 301, at: 50.080))
+    }
 }

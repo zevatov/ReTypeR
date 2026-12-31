@@ -31,11 +31,67 @@ enum StatusIconState: Equatable {
     }
 }
 
+/// Prevents a single click on the menu-bar status item from both closing an open
+/// `.transient` `NSPopover` (via AppKit's transient dismissal or the global mouse
+/// monitor) and immediately re-opening it when the status button action runs for
+/// that same click.
+struct PopoverToggleGuard {
+    struct Dismissal: Equatable {
+        let eventNumber: Int?
+        let timestamp: TimeInterval
+    }
+
+    static let fallbackSuppressionWindow: TimeInterval = 0.25
+
+    private(set) var lastDismissal: Dismissal?
+
+    static func normalizedEventNumber(_ event: NSEvent?) -> Int? {
+        guard let event else { return nil }
+        switch event.type {
+        case .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .otherMouseDown, .otherMouseUp:
+            return event.eventNumber != 0 ? event.eventNumber : nil
+        default:
+            return nil
+        }
+    }
+
+    mutating func recordDismissal(eventNumber: Int?, at now: TimeInterval) {
+        // Preserve a concrete mouse eventNumber if a secondary notification
+        // (e.g. didResignActive with nil eventNumber) arrives in the same burst.
+        if let existing = lastDismissal,
+           existing.eventNumber != nil,
+           eventNumber == nil,
+           (now - existing.timestamp) < Self.fallbackSuppressionWindow {
+            return
+        }
+        lastDismissal = Dismissal(eventNumber: eventNumber, timestamp: now)
+    }
+
+    mutating func shouldOpenOnStatusClick(eventNumber: Int?, at now: TimeInterval) -> Bool {
+        defer { lastDismissal = nil }
+        guard let dismissed = lastDismissal else {
+            return true
+        }
+
+        if let dismissedEvent = dismissed.eventNumber, let currentEvent = eventNumber {
+            return dismissedEvent != currentEvent
+        }
+
+        return (now - dismissed.timestamp) >= Self.fallbackSuppressionWindow
+    }
+
+    mutating func reset() {
+        lastDismissal = nil
+    }
+}
+
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var eventMonitor: Any?
+    private var resignActiveObserver: NSObjectProtocol?
     private var lastStatusIconState: StatusIconState?
+    private var popoverToggleGuard = PopoverToggleGuard()
     
     var statusItem: NSStatusItem!
     private var popover: NSPopover?
@@ -67,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
             } else {
                 // Show brief welcoming toast so user immediately sees that ReTypeR has launched in the menu bar
-                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.4"
+                let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.4.5"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                     WindowManager.shared.showInfoToast(message: "ReTypeR \(version) запущен в строке меню")
                 }
@@ -129,13 +185,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        togglePopover()
+        togglePopover(from: statusItem?.button, event: nil)
         return true
     }
 
     deinit {
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
+        }
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
         }
     }
     
@@ -159,7 +218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = statusItem.button {
             button.target = self
             button.action = #selector(statusItemClicked(_:))
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            // Fire on mouseDown (matching native macOS menu bar items) so opening/closing
+            // happens immediately and shares the exact same mouseDown event with transient
+            // popover dismissal — eliminating the mouseDown-close -> mouseUp-reopen flicker.
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
             // Do NOT KVO-observe `button.effectiveAppearance` to reassign `button.image`:
             // AppKit temporarily mutates `button.appearance` inside
             // `NSStatusItem._redrawReplicantSnapshot:sourceView:` when rendering secondary-display /
@@ -173,51 +235,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     
     @objc func statusItemClicked(_ sender: Any?) {
         let event = NSApp.currentEvent
-        if event?.type == .rightMouseUp {
-            showRightClickMenu()
+        let button = (sender as? NSStatusBarButton) ?? statusItem?.button
+        if event?.type == .rightMouseDown || event?.type == .rightMouseUp {
+            closePopover(triggerEvent: event)
+            showRightClickMenu(from: button)
         } else {
-            togglePopover()
+            togglePopover(from: button, event: event)
         }
     }
     
-    func togglePopover() {
+    func togglePopover(from sender: NSStatusBarButton? = nil, event: NSEvent? = nil) {
         if let popover, popover.isShown {
-            closePopover()
-        } else if let button = statusItem.button {
-            showPopover(button)
+            closePopover(triggerEvent: event)
+            return
+        }
+
+        let eventNumber = PopoverToggleGuard.normalizedEventNumber(event)
+        guard popoverToggleGuard.shouldOpenOnStatusClick(
+            eventNumber: eventNumber,
+            at: CFAbsoluteTimeGetCurrent()
+        ) else {
+            return
+        }
+
+        if let button = sender ?? statusItem?.button {
+            showPopover(button, triggerEvent: event)
         }
     }
 
-    func showPopover(_ sender: NSStatusBarButton) {
-        closePopover()
+    func showPopover(_ sender: NSStatusBarButton, triggerEvent: NSEvent? = nil) {
+        teardownPopoverMonitors()
+        if let existing = popover {
+            self.popover = nil
+            existing.performClose(nil)
+        }
+        popoverToggleGuard.reset()
 
         let pop = NSPopover()
         // SingAR compact width: 290pt
         pop.contentSize = NSSize(width: 290, height: 380)
         pop.behavior = .transient
         pop.animates = true
+        pop.delegate = self
         pop.contentViewController = NSHostingController(rootView: MenuBarView())
         self.popover = pop
 
+        let openEventNumber = PopoverToggleGuard.normalizedEventNumber(triggerEvent)
+
         NSApp.activate()
         pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-        sender.window?.makeKey()
+        pop.contentViewController?.view.window?.makeKey()
 
-        eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
-            self?.closePopover()
+        // Install dismissal observers after the current click finishes dispatching so
+        // the opening click itself can never immediately trigger a global dismissal.
+        DispatchQueue.main.async { [weak self, weak pop] in
+            guard let self, let pop, self.popover === pop, pop.isShown else { return }
+
+            self.eventMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                if let openEventNumber,
+                   PopoverToggleGuard.normalizedEventNumber(event) == openEventNumber {
+                    return
+                }
+                self?.closePopover(triggerEvent: event)
+            }
+
+            self.resignActiveObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didResignActiveNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.closePopover(triggerEvent: nil)
+                }
+            }
         }
     }
 
-    func closePopover() {
-        popover?.performClose(nil)
-        popover = nil
+    func closePopover(triggerEvent: NSEvent? = nil) {
+        teardownPopoverMonitors()
+        guard let currentPopover = popover else { return }
+        popoverToggleGuard.recordDismissal(
+            eventNumber: PopoverToggleGuard.normalizedEventNumber(triggerEvent),
+            at: CFAbsoluteTimeGetCurrent()
+        )
+        self.popover = nil
+        currentPopover.performClose(nil)
+    }
+
+    private func teardownPopoverMonitors() {
         if let eventMonitor {
             NSEvent.removeMonitor(eventMonitor)
             self.eventMonitor = nil
         }
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+            self.resignActiveObserver = nil
+        }
+    }
+
+    // MARK: - NSPopoverDelegate
+
+    func popoverWillClose(_ notification: Notification) {
+        guard let closingPopover = notification.object as? NSPopover,
+              closingPopover === self.popover else { return }
+        popoverToggleGuard.recordDismissal(
+            eventNumber: PopoverToggleGuard.normalizedEventNumber(NSApp.currentEvent),
+            at: CFAbsoluteTimeGetCurrent()
+        )
+        teardownPopoverMonitors()
+        self.popover = nil
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closedPopover = notification.object as? NSPopover,
+              closedPopover === self.popover else { return }
+        teardownPopoverMonitors()
+        self.popover = nil
     }
     
-    func showRightClickMenu() {
+    func showRightClickMenu(from anchor: NSStatusBarButton? = nil) {
         let menu = NSMenu()
         
         let settingsItem = NSMenuItem(title: "Настройки...", action: #selector(openSettings), keyEquivalent: ",")
@@ -230,7 +366,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         quitItem.target = self
         menu.addItem(quitItem)
         
-        if let button = statusItem.button {
+        if let button = anchor ?? statusItem?.button {
             let pt = NSPoint(x: 0, y: button.bounds.height)
             menu.popUp(positioning: nil, at: pt, in: button)
         }
